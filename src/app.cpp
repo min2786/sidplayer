@@ -577,7 +577,7 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
     if (ImGui::IsItemHovered()) {
         if (io.MouseWheel) { if (io.KeyCtrl) zoomBy(powf(1.2f, io.MouseWheel), io.MousePos, c); else wheel(io.MouseWheel); }
         if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) openMenu = true;
-        if (ImGui::IsMouseDoubleClicked(0)) { if (media()) host.setFullscreen(!host.fullscreen); else if (tab == 1 && !lists[1].empty()) multiStart(true); else playLast(); } // 영상이 없을 때는 바로 전 파일을 재생
+        if (ImGui::IsMouseDoubleClicked(0)) { if (media()) togglePlay(); else if (tab == 1 && !lists[1].empty()) multiStart(true); else playLast(); } // 영상이 없을 때는 바로 전 파일을 재생
     }
     if (midZoom) { // Ctrl+휠 버튼: 위아래로 끌면 확대·축소, 그냥 누르면 화면 맞춤 ↔ 실제 크기
         static bool moved = false; static ImVec2 at; if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) { moved = false; at = io.MousePos; }
@@ -683,7 +683,7 @@ static void stripBtn(ImVec2 p, float B) {
 }
 static void drawControls(ImVec2 a, ImVec2 b) {
     auto d = ImGui::GetWindowDrawList(); d->AddRectFilled(a, b, PN); float B = px(28), y = floorf(a.y + (b.y - a.y - B) / 2 - px(2)), x = a.x + px(10); auto ib = [&](const char* id, int ic, ImU32 c, const char* tip, float sz = 17) { bool r = iconBtn(id, ic, {x, y}, {B, B}, c, tip, sz); x += B + px(2); return r; };
-    if (iconBtn("play", playing ? IC_PAUSE : IC_PLAY, {x, y}, {px(40), B}, ON, "재생 / 일시정지 (스페이스바)", 17, AC)) togglePlay(); x += px(44);
+    if (iconBtn("play", playing ? IC_PAUSE : IC_PLAY, {x, y}, {px(40), B}, ON, "재생 / 일시정지 (스페이스바, 영상 더블클릭)", 17, AC)) togglePlay(); x += px(44);
     { ImVec2 p{x, y}; ImGui::SetCursorScreenPos(p); bool hit = ImGui::InvisibleButton("stop", {B, B}), h = ImGui::IsItemHovered(); if (h) { d->AddRectFilled(p, {p.x + B, p.y + B}, HV, px(4)); ImGui::SetTooltip("멈춤 (S): 영상을 끄고 처음 화면으로. 재생목록은 그대로 있습니다."); } d->AddRectFilled({p.x + px(8), p.y + px(8)}, {p.x + px(20), p.y + px(20)}, media() ? TX : C(110, 110, 110), px(1)); if (hit && media()) closeMedia(); x += B + px(4); }
     if (ib("first", IC_FIRST, TX, "처음으로 (Home)")) { setPlaying(false); goPos(0); } if (ib("prev", IC_PREV, TX, "이전 프레임 (←)")) step(-1); if (ib("next", IC_NEXT, TX, "다음 프레임 (→)")) step(1); if (ib("last", IC_LAST, TX, "끝으로 (End)")) { setPlaying(false); goPos(total() - 1); }
     { ImVec2 lp{x, y}; bool rg = loop && ra >= 0; if (ib("loop", IC_LOOP, rg ? YE : loop ? AC : TX, rg ? "구간 반복 중 · 한 번 더 누르면 전체 반복" : loop ? "전체 반복 중 · 한 번 더 누르면 끔" : "반복 재생: 한 번 누르면 구간 반복, 한 번 더 누르면 전체 반복") && media()) {
@@ -693,7 +693,7 @@ static void drawControls(ImVec2 a, ImVec2 b) {
     string f = frameLabel(); if (field("##f", f, {x, y + px(2)}, px(66), "프레임 번호를 넣고 Enter")) jumpFrame(atoi(f.c_str())); x += px(70); string last = fmt("/ %05d", lastLabel()); T(d, FN, 15, {x, y + px(6)}, DM, last); x += TS(FN, 15, last).x + px(10);
     string t = media() ? tc(timeAt(globalPos()), curFps()) : "00:00:00:00"; bool room = x + px(106) < b.x - px(350); if (room && field("##t", t, {x, y + px(2)}, px(100), "시:분:초:프레임을 넣고 Enter")) jumpTime(t.c_str()); float left = room ? x + px(106) : x;
     // 오른쪽
-    x = b.x - px(8) - B; if (iconBtn("full", IC_FULL, {x, y}, {B, B}, TX, "전체 화면 (휠 버튼, F, 더블클릭)")) host.setFullscreen(!host.fullscreen);
+    x = b.x - px(8) - B; if (iconBtn("full", IC_FULL, {x, y}, {B, B}, TX, "전체 화면 (휠 버튼, F)")) host.setFullscreen(!host.fullscreen);
     x -= px(64); { ImVec2 p{x, y + B / 2 - px(2)}; ImGui::SetCursorScreenPos({x, y}); ImGui::InvisibleButton("vol", {px(56), B}); if (ImGui::IsItemActive()) { cfg.volume = clamp((ImGui::GetIO().MousePos.x - x) / px(56) * 100, 0.f, 100.f); muted = false; audio.volume = cfg.volume / 100; } if (ImGui::IsItemHovered()) { ImGui::SetTooltip("음량 %d (↑↓)", (int)cfg.volume); if (float w = ImGui::GetIO().MouseWheel) { cfg.volume = clamp(cfg.volume + w * 5, 0.f, 100.f); audio.volume = cfg.volume / 100; } } d->AddRectFilled(p, {p.x + px(56), p.y + px(4)}, LN); d->AddRectFilled(p, {p.x + px(56) * cfg.volume / 100, p.y + px(4)}, muted ? DM : AC); }
     x -= B + px(4); if (iconBtn("mute", muted ? IC_SPEAKER0 : IC_VOL, {x, y}, {B, B}, TX, "음소거 (M)")) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
     auto zc = [&](float z) { auto v = ImGui::GetMainViewport(); ImVec2 c{v->Pos.x, v->Pos.y}; zoomBy(z, c, c); }; x -= B; if (iconBtn("zin", IC_ZIN, {x, y}, {B, B}, TX, "확대 (Ctrl+휠, Ctrl+휠 버튼 끌기)")) zc(1.25f); x -= B; if (iconBtn("zout", IC_ZOUT, {x, y}, {B, B}, TX, "축소 (Ctrl+휠)")) zc(0.8f);
