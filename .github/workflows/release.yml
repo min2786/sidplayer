@@ -1,0 +1,95 @@
+name: 설치 파일 배포
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: release
+env:
+  VERSION: 1.0.${{ github.run_number }}
+  IMGUI_SHA: 2e759b98ee727c624e7899241f986a4e563c9bbb
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix libz-mingw-w64-dev nasm nsis ffmpeg
+      - uses: actions/cache@v4
+        id: ff
+        with: { path: ~/ff, key: "ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}" }
+      - if: steps.ff.outputs.cache-hit != 'true'
+        run: git clone -q --depth 1 -b n7.1 https://github.com/FFmpeg/FFmpeg.git ~/ffsrc && scripts/build-ffmpeg.sh ~/ffsrc ~/ff
+      - run: git init -q ~/imgui && cd ~/imgui && git fetch -q --depth 1 https://github.com/ocornut/imgui.git $IMGUI_SHA && git checkout -q FETCH_HEAD
+      - run: IMGUI=~/imgui FF=~/ff ./build.sh
+      - name: 설치 파일 만들기
+        run: |
+          mkdir -p out && makensis -V2 -DVERSION=$VERSION installer/setup.nsi
+          git log -1 --pretty=%B | grep -vE '^(Co-Authored-By|Claude-Session):' > out/notes.md
+          { echo $VERSION; sha256sum out/SID-Player-Setup.exe | cut -d' ' -f1; echo "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/SID-Player-Setup.exe"; cat out/notes.md; } > out/latest.txt
+          cat out/latest.txt; ls -l out
+      - run: mkdir -p st && LC_ALL=C.UTF-8 scripts/make-test-media.sh st
+      - uses: actions/upload-artifact@v4
+        with: { name: setup, path: out }
+      - uses: actions/upload-artifact@v4
+        with: { name: media, path: st, retention-days: 1 }
+  test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: media, path: st }
+      - name: 설치하고 실제로 돌려 보기
+        shell: pwsh
+        run: |
+          Start-Process -Wait out\SID-Player-Setup.exe -ArgumentList '/S'
+          $dir = "$env:LOCALAPPDATA\Programs\SID Player"; $exe = "$dir\SID Player.exe"
+          if (-not (Test-Path $exe)) { throw '설치된 프로그램을 찾지 못했습니다' }
+          "설치 파일 {0:N1}MB, 설치 용량 {1:N1}MB" -f ((Get-Item out\SID-Player-Setup.exe).Length/1MB), ((Get-ChildItem $dir -Recurse | Measure-Object Length -Sum).Sum/1MB)
+          $p = Start-Process -PassThru $exe
+          Start-Sleep 6
+          if ($p.HasExited) { throw '프로그램이 바로 꺼졌습니다' }
+          $p.Refresh(); $c = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 10; $p.Refresh()
+          "대기 중: 메모리 {0:N0}MB, CPU {1:N2}%" -f ($p.PrivateMemorySize64/1MB), (($p.TotalProcessorTime.TotalSeconds - $c)/10*100)
+          $null = $p.CloseMainWindow(); if (-not $p.WaitForExit(10000)) { $p.Kill(); throw '정상 종료되지 않음' }
+          $p = Start-Process -PassThru $exe -ArgumentList "--selftest `"$PWD\st`""
+          if (-not $p.WaitForExit(240000)) { $p.Kill(); Get-Content st\result.txt -Encoding utf8; throw '자체 점검 시간 초과' }
+          $r = Get-Content st\result.txt -Encoding utf8; $r
+          foreach ($w in 'done=1','notice=1','items=3 total=87','miss=110,115-116','pause_full=1','inspect rows=5','alpha=1','range_ok=1','video_seek k=50 shown=1','video_back k=49 shown=1','video_end k=179 of 180 shown=1','suspects=130') { if (-not ($r -match [regex]::Escape($w))) { throw "점검 실패: $w" } }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem st\*.bmp | ForEach-Object { $b = [Drawing.Bitmap]::FromFile($_.FullName); $b.Save(($_.FullName -replace 'bmp$','png')); $b.Dispose() }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: selftest, path: "st/*.png\nst/result.txt", if-no-files-found: ignore }
+  release:
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: setup, path: out }
+      - name: 릴리즈
+        shell: bash
+        run: |
+          echo "LAST=$(gh release view --json tagName -q .tagName 2>/dev/null || true)" >> "$GITHUB_ENV"
+          gh release create "v$VERSION" out/SID-Player-Setup.exe out/latest.txt --target "$GITHUB_SHA" --title "SID Player $VERSION" --notes-file out/notes.md --latest
+      - name: 이전 버전에서 업데이트되는지 확인
+        if: env.LAST != ''
+        shell: pwsh
+        run: |
+          foreach ($i in 1..30) { if ((curl.exe -sL "https://github.com/$env:GH_REPO/releases/latest/download/latest.txt") -contains $env:VERSION) { break }; Start-Sleep 10 }
+          gh release download $env:LAST -p SID-Player-Setup.exe -D prev
+          Start-Process -Wait prev\SID-Player-Setup.exe -ArgumentList '/S'
+          $exe = "$env:LOCALAPPDATA\Programs\SID Player\SID Player.exe"
+          "설치된 이전 버전: " + (Get-Item $exe).VersionInfo.ProductVersion
+          Start-Process $exe -ArgumentList '--update-now'
+          $ok = $false
+          foreach ($i in 1..40) { Start-Sleep 3; if ((Test-Path $exe) -and (Get-Item $exe).VersionInfo.ProductVersion -eq $env:VERSION -and (Get-Process 'SID Player' -ErrorAction SilentlyContinue)) { $ok = $true; break } }
+          if (-not $ok) { throw '업데이트가 되지 않았습니다' }
+          "업데이트 확인: $env:VERSION 로 바뀌고 다시 실행됨"

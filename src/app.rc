@@ -1,0 +1,30 @@
+#include <windows.h>
+#pragma code_page(65001)
+1 ICON "../assets/app.ico"
+101 RCDATA "../assets/regular.ttf"
+102 RCDATA "../assets/bold.ttf"
+103 RCDATA "../assets/saira.ttf"
+111 RCDATA "../assets/icons.bin"
+112 RCDATA "../assets/logo.bin"
+1 24 "app.manifest"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION VER_RC
+PRODUCTVERSION VER_RC
+FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "041204B0"
+  BEGIN
+   VALUE "CompanyName", "SID"
+   VALUE "FileDescription", "SID Player"
+   VALUE "ProductName", "SID Player"
+   VALUE "FileVersion", VER_STR
+   VALUE "ProductVersion", VER_STR
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x412, 1200
+ END
+END
