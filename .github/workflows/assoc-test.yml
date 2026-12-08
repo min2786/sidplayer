@@ -1,0 +1,22 @@
+name: 연결 실험
+on: { push: { branches: [assoc-test] } }
+jobs:
+  t:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - shell: pwsh
+        run: |
+          curl.exe -sL -o s.exe https://github.com/min2786/sidplayer/releases/latest/download/SID-Player-Setup.exe
+          Start-Process -Wait .\s.exe -ArgumentList '/S'
+          Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class A{[DllImport("shlwapi.dll",CharSet=CharSet.Unicode)]public static extern int AssocQueryString(int f,int s,string a,string e,StringBuilder o,ref int n);[DllImport("shell32.dll")]public static extern void SHChangeNotify(int e,int f,IntPtr a,IntPtr b);public static string Q(string x){var b=new StringBuilder(500);int n=500;AssocQueryString(0,2,x,"open",b,ref n);return b.ToString();}}'
+          $base = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts'
+          function show($t) { "== $t"; foreach ($e in '.mp4','.mov','.avi','.mkv','.wmv','.ts','.flv','.webm') { "$e -> $([A]::Q($e)) | UC=$((Get-ItemProperty "$base\$e\UserChoice" -ErrorAction SilentlyContinue).ProgId) UCL=$(Test-Path "$base\$e\UserChoiceLatest") HKCU=$((Get-ItemProperty "HKCU:\Software\Classes\$e" -ErrorAction SilentlyContinue).'(default)') HKLM=$((Get-ItemProperty "HKLM:\Software\Classes\$e" -ErrorAction SilentlyContinue).'(default)') OWP=$(((Get-Item "HKCU:\Software\Classes\$e\OpenWithProgids" -ErrorAction SilentlyContinue).Property) -join ',')" } }
+          show 'after install'
+          sc.exe query UCPD
+          foreach ($e in '.mp4','.mov') { foreach ($k in 'UserChoice','UserChoiceLatest') { try { $p="Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$e"; [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($p,$true).DeleteSubKeyTree($k,$false); "deleted $e $k" } catch { "fail $e $k $_" } } }
+          [A]::SHChangeNotify(0x8000000,0,[IntPtr]::Zero,[IntPtr]::Zero); Start-Sleep 2
+          show 'after delete UserChoice'
+          fsutil file createnew x.mp4 100000 | out-null; fsutil file createnew x.avi 100000 | out-null
+          foreach ($f in 'x.mp4','x.avi') { Start-Process .\$f; Start-Sleep 6; "$f opened by: " + ((Get-Process | ? MainWindowTitle | % { $_.Name + '/' + $_.MainWindowTitle }) -join ', '); Get-Process 'SID Player','Microsoft.Media.Player','wmplayer','OpenWith' -ErrorAction SilentlyContinue | % { $_.Name; $_.Kill() } }
+          show 'after open'
