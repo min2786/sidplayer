@@ -506,7 +506,7 @@ static bool primary(const char* l, ImVec2 sz) {
     bool r = ImGui::Button(l, sz); ImGui::PopFont(); ImGui::PopStyleColor(4); return r;
 }
 static ID3D11PixelShader* imgPs = nullptr; static ID3D11BlendState* alphaBl = nullptr;
-static void setImage(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(alphaBl, nullptr, ~0u); host.ctx->PSSetShader(imgPs, nullptr, 0); }
+static void setImage(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(alphaBl, nullptr, ~0u); host.ctx->PSSetSamplers(0, 1, &smooth); host.ctx->PSSetShader(imgPs, nullptr, 0); }
 static void setOpaque(const ImDrawList*, const ImDrawCmd*) { host.ctx->PSSetShader(imgPs, nullptr, 0); host.ctx->OMSetBlendState(opaque, nullptr, ~0u); host.ctx->PSSetSamplers(0, 1, &smooth); }
 static void setYuv(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(opaque, nullptr, ~0u); host.ctx->PSSetSamplers(0, 1, &smooth); host.ctx->PSSetShader(yuvPs, nullptr, 0); host.ctx->PSSetConstantBuffers(0, 1, &yuvCb); host.ctx->PSSetShaderResources(1, 1, &uvTex.v); }
 static void setSmooth(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(alphaBl, nullptr, ~0u); host.ctx->PSSetShader(imgPs, nullptr, 0); host.ctx->PSSetSamplers(0, 1, &smooth); }
@@ -588,7 +588,7 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
     if (ImGui::IsItemActive() && zoom > 1) { pan.x += io.MouseDelta.x; pan.y += io.MouseDelta.y; }
     if (multiOn) { drawCells(a, b); drawToast(a, b); return; }
     if (!cur) {
-        photo(d, ref(logoGray), {c.x - px(44), c.y - px(44)}, {c.x + px(44), c.y + px(44)}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 130)); // 글씨 없이 로고만
+        photo(d, ref(logoGray), {c.x - px(90), c.y - px(90)}, {c.x + px(90), c.y + px(90)}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 60)); // 글씨 없이 로고만
         return;
     }
     if (frameTex.v && shownKey && shownW) {
