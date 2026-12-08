@@ -32,6 +32,7 @@ struct SimResult { float pct = 100, badBlocks = 0; };   // 유사도 %, 크게 �
 SimResult similarity(const uint8_t* a, const uint8_t* b, int w, int h, int stride, int block);
 
 // 한 스레드가 하나씩 갖는 이미지 디코더
+ImageP yuvToBgra(const Image& im);
 class ImageDecoder {
 public:
     ~ImageDecoder();

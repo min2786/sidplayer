@@ -167,6 +167,11 @@ static ImageP yuvThumb(const Image& im) {
     }
     return t;
 }
+ImageP yuvToBgra(const Image& im) {
+    auto o = make_shared<Image>(); o->w = o->fw = im.w; o->h = o->fh = im.h; o->px.resize(size_t(im.w) * im.h * 4 + 64); const uint8_t *Y = im.px.data(), *C = Y + size_t(im.w) * im.h; int cw = (im.w + 1) / 2;
+    SwsContext* c = sws_getContext(im.w, im.h, AV_PIX_FMT_NV12, im.w, im.h, AV_PIX_FMT_BGRA, SWS_BILINEAR, nullptr, nullptr, nullptr); if (!c) return nullptr; sws_setColorspaceDetails(c, sws_getCoefficients(im.bt709 ? SWS_CS_ITU709 : SWS_CS_ITU601), im.full, sws_getCoefficients(SWS_CS_DEFAULT), 1, 0, 1 << 16, 1 << 16);
+    const uint8_t* s[4] = {Y, C}; int sl[4] = {im.w, cw * 2}; uint8_t* d[4] = {o->px.data()}; int dl[4] = {im.w * 4}; sws_scale(c, s, sl, 0, im.h, d, dl); sws_freeContext(c); return o;
+}
 static Sig yuvSig(const Image& im) {
     Sig g(SIGW * SIGH); for (int y = 0; y < SIGH; y++) for (int x = 0; x < SIGW; x++) { int s = 0; for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) s += im.px[size_t((y * 8 + j) * (long long)im.h / (SIGH * 8)) * im.w + (x * 8 + i) * (long long)im.w / (SIGW * 8)]; g[y * SIGW + x] = uint8_t(s / 64); } return g;
 }
