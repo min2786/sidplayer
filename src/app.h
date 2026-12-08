@@ -17,3 +17,4 @@ void appDraw(); void appDrawSub(int i);
 struct SubDef { const wchar_t* title; bool* open; float x, y, w; void (*draw)(); void (*closed)(); float height; };  // 플레이어와 따로 다니는 창
 extern SubDef appSubs[]; extern const int appSubCount;
 void appShutdown();
+bool appPlaying();

@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"; V=${VERSION:-0.0.0}; O=build; mkdir -p $O
 CXX=x86_64-w64-mingw32-g++; CF="-std=c++20 -O2 -DNDEBUG -DAPP_VERSION=\"$V\" -I$IMGUI -I$IMGUI/backends -I$FF/include -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -ffunction-sections -fdata-sections"
-for f in src/main src/app src/media src/model src/update src/log src/assoc $IMGUI/imgui $IMGUI/imgui_draw $IMGUI/imgui_tables $IMGUI/imgui_widgets $IMGUI/backends/imgui_impl_dx11 $IMGUI/backends/imgui_impl_win32; do
+for f in src/main src/app src/media src/model src/update src/log src/assoc src/winfont $IMGUI/imgui $IMGUI/imgui_draw $IMGUI/imgui_tables $IMGUI/imgui_widgets $IMGUI/backends/imgui_impl_dx11 $IMGUI/backends/imgui_impl_win32; do
   o=$O/$(basename $f).o; if [ ! -f $o ] || [ $f.cpp -nt $o ] || [[ $f == src/* ]]; then echo "CXX $f"; $CXX $CF -c $f.cpp -o $o & fi; [ $(jobs -r | wc -l) -ge 3 ] && wait -n
 done; wait
 x86_64-w64-mingw32-windres -c 65001 -I src "-DVER_RC=${V//./,},0" "-DVER_STR=\\\"$V\\\"" src/app.rc $O/app.res.o

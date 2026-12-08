@@ -13,7 +13,9 @@
 #include <d3d10.h>
 using namespace std;
 AppHost host;
-struct Sub { HWND h = nullptr; IDXGISwapChain* sc = nullptr; ID3D11RenderTargetView* rtv = nullptr; ImGuiContext* ctx = nullptr; UINT rw = 0, rh = 0; bool shown = false, placed = false; POINT at{}; };
+// NVIDIA 드라이버에서 두 번째 스왑체인의 Present가 멈추는 일이 있어, 작은 창은 스왑체인 없이
+// 텍스처에 그린 뒤 메모리로 읽어 GDI로 붙입니다. (스왑체인은 플레이어 창 하나뿐)
+struct Sub { HWND h = nullptr; ID3D11Texture2D *tex = nullptr, *read = nullptr; ID3D11RenderTargetView* rtv = nullptr; int w = 0, ht = 0; vector<uint32_t> bits; ImGuiContext* ctx = nullptr; bool shown = false, placed = false; POINT at{}; };
 static vector<Sub> subs; static ImGuiContext* mainCtx = nullptr; static bool inFrame = false; static void frame();
 static IDXGISwapChain* swap_ = nullptr; static ID3D11RenderTargetView* rtv = nullptr; static atomic<bool> posted{false}; static bool quitting = false, occluded = false; static UINT rw = 0, rh = 0; static WINDOWPLACEMENT place{sizeof place}; static int input = 3;
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -35,6 +37,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCCALCSIZE:
         if (w) { if (IsZoomed(h) && !host.fullscreen) { auto& r = ((NCCALCSIZE_PARAMS*)l)->rgrc[0]; UINT d = UINT(96 * host.scale); int fx = GetSystemMetricsForDpi(SM_CXFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d), fy = GetSystemMetricsForDpi(SM_CYFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d); r.left += fx; r.right -= fx; r.top += fy; r.bottom -= fy; } return 0; }
         break;
+    case WM_NCACTIVATE: return DefWindowProcW(h, m, w, -1);
+    case WM_NCPAINT: return 0;
     case WM_NCHITTEST: {
         if (host.fullscreen) return HTCLIENT; RECT r; GetWindowRect(h, &r); int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l), b = int(6 * host.scale);
         if (!IsZoomed(h)) { bool L = x < r.left + b, R = x >= r.right - b, T = y < r.top + b, B = y >= r.bottom - b; if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT; if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM; }
@@ -64,11 +68,23 @@ static void saveShot(IDXGISwapChain* sc, const wstring& path) {
     }
     t->Release();
 }
+static void blit(HDC dc, Sub& s) { if (s.bits.size() != size_t(s.w) * s.ht || s.bits.empty()) return; BITMAPINFO b{}; b.bmiHeader = {sizeof(BITMAPINFOHEADER), s.w, -s.ht, 1, 32, BI_RGB}; SetDIBitsToDevice(dc, 0, 0, s.w, s.ht, 0, 0, 0, s.ht, s.bits.data(), &b, DIB_RGB_COLORS); }
+static void subFree(Sub& s) { if (s.rtv) s.rtv->Release(); if (s.tex) s.tex->Release(); if (s.read) s.read->Release(); s.rtv = nullptr; s.tex = s.read = nullptr; s.w = s.ht = 0; }
+static bool subTarget(Sub& s) { // 창 크기에 맞는 그림판
+    RECT r; GetClientRect(s.h, &r); if (r.right < 1 || r.bottom < 1) return false; if (s.rtv && s.w == r.right && s.ht == r.bottom) return true; subFree(s); s.w = r.right; s.ht = r.bottom;
+    D3D11_TEXTURE2D_DESC d{}; d.Width = s.w; d.Height = s.ht; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_RENDER_TARGET; if (FAILED(host.dev->CreateTexture2D(&d, nullptr, &s.tex)) || FAILED(host.dev->CreateRenderTargetView(s.tex, nullptr, &s.rtv))) { subFree(s); return false; }
+    d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; if (FAILED(host.dev->CreateTexture2D(&d, nullptr, &s.read))) { subFree(s); return false; } return true;
+}
+static void subShow(Sub& s) {
+    host.ctx->CopyResource(s.read, s.tex); D3D11_MAPPED_SUBRESOURCE m; if (FAILED(host.ctx->Map(s.read, 0, D3D11_MAP_READ, 0, &m))) return; s.bits.resize(size_t(s.w) * s.ht); for (int y = 0; y < s.ht; y++) memcpy(&s.bits[size_t(y) * s.w], (char*)m.pData + size_t(y) * m.RowPitch, size_t(s.w) * 4); host.ctx->Unmap(s.read, 0); HDC dc = GetDC(s.h); blit(dc, s); ReleaseDC(s.h, dc);
+}
+static void saveBits(Sub& s, const wstring& path) { BITMAPFILEHEADER f{0x4D42, DWORD(54 + s.bits.size() * 4), 0, 0, 54}; BITMAPINFOHEADER i{40, s.w, -s.ht, 1, 32}; if (FILE* o = _wfopen(path.c_str(), L"wb")) { fwrite(&f, 14, 1, o); fwrite(&i, 40, 1, o); fwrite(s.bits.data(), 4, s.bits.size(), o); fclose(o); } }
 static LRESULT CALLBACK subProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    int i = (int)GetWindowLongPtrW(h, GWLP_USERDATA) - 1; input = max(input, (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_SIZE || m == WM_PAINT || m == WM_MOUSELEAVE ? 3 : 0);
+    int i = (int)GetWindowLongPtrW(h, GWLP_USERDATA) - 1; input = max(input, (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST) || m == WM_SIZE || m == WM_MOUSELEAVE || m == WM_ACTIVATE ? 3 : 0);
     if (i >= 0 && i < (int)subs.size() && subs[i].ctx) { auto old = ImGui::GetCurrentContext(); ImGui::SetCurrentContext(subs[i].ctx); LRESULT r = ImGui_ImplWin32_WndProcHandler(h, m, w, l); ImGui::SetCurrentContext(old); if (r) return 1; }
     switch (m) {
-    case WM_SIZE: if (i >= 0 && w != SIZE_MINIMIZED) { subs[i].rw = LOWORD(l); subs[i].rh = HIWORD(l); } return 0;
+    case WM_SIZE: return 0;
+    case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps); if (i >= 0 && i < (int)subs.size() && subs[i].h == h) blit(dc, subs[i]); EndPaint(h, &ps); return 0; }
     case WM_ENTERSIZEMOVE: case WM_ENTERMENULOOP: logModal(1); SetTimer(h, 7, 8, nullptr); return 0;
     case WM_EXITSIZEMOVE: case WM_EXITMENULOOP: logModal(-1); KillTimer(h, 7); return 0;
     case WM_TIMER: if (w == 7 && !inFrame) frame(); return 0;
@@ -80,21 +96,19 @@ static LRESULT CALLBACK subProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 static const DWORD SUBSTYLE = WS_POPUP | WS_CAPTION | WS_SYSMENU;
 static void subClose(Sub& s) {
     if (!s.h) return; RECT r; GetWindowRect(s.h, &r); s.at = {r.left, r.top}; s.placed = true; auto old = ImGui::GetCurrentContext(); ImGui::SetCurrentContext(s.ctx); ImGui_ImplDX11_Shutdown(); ImGui_ImplWin32_Shutdown(); auto c = s.ctx; s.ctx = nullptr; ImGui::DestroyContext(c); ImGui::SetCurrentContext(old == c ? mainCtx : old);
-    if (s.rtv) s.rtv->Release(); if (s.sc) s.sc->Release(); HWND h = s.h; POINT at = s.at; s = Sub{}; s.at = at; s.placed = true; bool act = GetForegroundWindow() == h; DestroyWindow(h); if (act) SetForegroundWindow(host.hwnd);
+    subFree(s); HWND h = s.h; POINT at = s.at; s = Sub{}; s.at = at; s.placed = true; bool act = GetForegroundWindow() == h; DestroyWindow(h); if (act) SetForegroundWindow(host.hwnd);
 }
 static void subOpen(int i) {
     Sub& s = subs[i]; auto& d = appSubs[i]; RECT mr; GetWindowRect(host.hwnd, &mr); RECT rc{0, 0, LONG(d.w * host.scale), LONG(max(60.f, d.height))}; AdjustWindowRectExForDpi(&rc, SUBSTYLE, FALSE, 0, UINT(96 * host.scale)); int W = rc.right - rc.left, H = rc.bottom - rc.top;
     POINT at = s.placed ? s.at : POINT{mr.left + LONG(d.x * host.scale), mr.top + LONG(d.y * host.scale)}; MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromPoint(s.placed ? at : POINT{mr.left + 100, mr.top + 100}, MONITOR_DEFAULTTONEAREST), &mi); at.x = max(mi.rcWork.left, min(at.x, mi.rcWork.right - W)); at.y = max(mi.rcWork.top, min(at.y, mi.rcWork.bottom - H));
     s.h = CreateWindowExW(0, L"SIDPlayerSub", (L"SID Player - " + wstring(d.title)).c_str(), SUBSTYLE, at.x, at.y, W, H, host.hwnd, nullptr, GetModuleHandleW(nullptr), nullptr); if (!s.h) { *d.open = false; return; } SetWindowLongPtrW(s.h, GWLP_USERDATA, i + 1); BOOL dark = TRUE; DwmSetWindowAttribute(s.h, 20, &dark, sizeof dark); ImmAssociateContext(s.h, nullptr); DWORD square = 1; DwmSetWindowAttribute(s.h, 33, &square, sizeof square);
-    IDXGIDevice* dd; IDXGIAdapter* ad; IDXGIFactory* f; host.dev->QueryInterface(IID_PPV_ARGS(&dd)); dd->GetAdapter(&ad); ad->GetParent(IID_PPV_ARGS(&f)); RECT cr; GetClientRect(s.h, &cr); DXGI_SWAP_CHAIN_DESC sd{}; sd.BufferCount = 1; sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.OutputWindow = s.h; sd.SampleDesc.Count = 1; sd.Windowed = TRUE; sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-    HRESULT hr = f->CreateSwapChain(host.dev, &sd, &s.sc); if (SUCCEEDED(hr)) f->MakeWindowAssociation(s.h, DXGI_MWA_NO_ALT_ENTER); f->Release(); ad->Release(); dd->Release(); if (FAILED(hr)) { logLine(LogError, "창을 열지 못함: " + u8(d.title)); DestroyWindow(s.h); s.h = nullptr; *d.open = false; return; }
-    ID3D11Texture2D* t; if (SUCCEEDED(s.sc->GetBuffer(0, IID_PPV_ARGS(&t)))) { host.dev->CreateRenderTargetView(t, nullptr, &s.rtv); t->Release(); } ImGui::SetCurrentContext(mainCtx); auto style = ImGui::GetStyle(); auto fonts = ImGui::GetIO().Fonts; s.ctx = ImGui::CreateContext(fonts); ImGui::SetCurrentContext(s.ctx); ImGui::GetIO().IniFilename = nullptr; ImGui::GetStyle() = style; ImGui_ImplWin32_Init(s.h); ImGui_ImplDX11_Init(host.dev, host.ctx); ImGui::SetCurrentContext(mainCtx); s.rw = s.rh = 0; logLine(LogInfo, "창 열기: " + u8(d.title));
+    ImGui::SetCurrentContext(mainCtx); auto style = ImGui::GetStyle(); auto fonts = ImGui::GetIO().Fonts; s.ctx = ImGui::CreateContext(fonts); ImGui::SetCurrentContext(s.ctx); ImGui::GetIO().IniFilename = nullptr; ImGui::GetStyle() = style; ImGui_ImplWin32_Init(s.h); ImGui_ImplDX11_Init(host.dev, host.ctx); ImGui::SetCurrentContext(mainCtx); logLine(LogInfo, "창 열기: " + u8(d.title));
 }
 static void drawSubs(bool takeShot) {
     for (int i = 0; i < appSubCount; i++) {
         Sub& s = subs[i]; if (!*appSubs[i].open) { if (s.h) subClose(s); continue; } if (!s.h) subOpen(i); if (!s.h) continue;
-        if (s.rw && s.rh) { if (s.rtv) { s.rtv->Release(); s.rtv = nullptr; } s.sc->ResizeBuffers(0, s.rw, s.rh, DXGI_FORMAT_UNKNOWN, 0); s.rw = s.rh = 0; ID3D11Texture2D* t; if (SUCCEEDED(s.sc->GetBuffer(0, IID_PPV_ARGS(&t)))) { host.dev->CreateRenderTargetView(t, nullptr, &s.rtv); t->Release(); } }
-        ImGui::SetCurrentContext(s.ctx); ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame(); appDrawSub(i); ImGui::Render(); float c[4]{26 / 255.f, 26 / 255.f, 26 / 255.f, 1}; host.ctx->OMSetRenderTargets(1, &s.rtv, nullptr); host.ctx->ClearRenderTargetView(s.rtv, c); ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData()); if (takeShot) saveShot(s.sc, host.shot.substr(0, host.shot.size() - 4) + L"-" + to_wstring(i) + L".bmp"); s.sc->Present(0, 0); ImGui::SetCurrentContext(mainCtx);
+        if (!subTarget(s)) continue;
+        ImGui::SetCurrentContext(s.ctx); ImGui_ImplDX11_NewFrame(); ImGui_ImplWin32_NewFrame(); ImGui::NewFrame(); appDrawSub(i); ImGui::Render(); float c[4]{26 / 255.f, 26 / 255.f, 26 / 255.f, 1}; host.ctx->OMSetRenderTargets(1, &s.rtv, nullptr); host.ctx->ClearRenderTargetView(s.rtv, c); ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData()); ID3D11RenderTargetView* none = nullptr; host.ctx->OMSetRenderTargets(1, &none, nullptr); subShow(s); if (takeShot) saveBits(s, host.shot.substr(0, host.shot.size() - 4) + L"-" + to_wstring(i) + L".bmp"); ImGui::SetCurrentContext(mainCtx);
         RECT r; GetClientRect(s.h, &r); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(s.h, MONITOR_DEFAULTTONEAREST), &mi); int want = min((int)appSubs[i].height, int(mi.rcWork.bottom - mi.rcWork.top - 48 * host.scale)); RECT wr{0, 0, r.right, want}; AdjustWindowRectExForDpi(&wr, SUBSTYLE, FALSE, 0, UINT(96 * host.scale)); if (want > 20 && abs(want - r.bottom) > 1) { SetWindowPos(s.h, nullptr, 0, 0, wr.right - wr.left, wr.bottom - wr.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE); RECT q; GetWindowRect(s.h, &q); if (!s.shown && q.bottom > mi.rcWork.bottom) SetWindowPos(s.h, nullptr, q.left, max(mi.rcWork.top, q.top - (q.bottom - mi.rcWork.bottom)), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); input = max(input, 3); } else if (!s.shown) { s.shown = true; ShowWindow(s.h, SW_SHOW); input = 3; }
     }
 }
@@ -107,7 +121,7 @@ static void frame() {
         static int hold = 0; bool take = !host.shot.empty() && ++hold > 3; if (take) saveShot(swap_, host.shot);
         HRESULT pr = swap_->Present(1, 0); if (pr == DXGI_STATUS_OCCLUDED) { occluded = true; Sleep(10); }
         if (pr == DXGI_ERROR_DEVICE_REMOVED || pr == DXGI_ERROR_DEVICE_RESET) { logLine(LogError, "그래픽 드라이버가 다시 시작되어 프로그램을 닫습니다."); MessageBoxW(h, L"그래픽 드라이버가 다시 시작되었습니다.\nSID Player를 다시 실행해 주세요.", L"SID Player", MB_ICONWARNING); quitting = true; }
-        drawSubs(take); if (take) { hold = 0; host.shot.clear(); }
+        static double subAt = 0; if (take || !appPlaying() || nowSec() - subAt > 0.066) { subAt = nowSec(); drawSubs(take); } if (take) { hold = 0; host.shot.clear(); }
     }
     if (host.startDrag) { host.startDrag = false; ReleaseCapture(); ImGui_ImplWin32_WndProcHandler(h, WM_LBUTTONUP, 0, 0); POINT p; GetCursorPos(&p); if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) PostMessageW(h, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(p.x, p.y)); }
     inFrame = false;
@@ -124,10 +138,10 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     D3D_FEATURE_LEVEL fl; const D3D_FEATURE_LEVEL want[]{D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0}; HRESULT hr = E_FAIL;
     for (auto swap : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_DISCARD}) for (auto t : {D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP}) for (UINT fg : {UINT(D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT), UINT(D3D11_CREATE_DEVICE_BGRA_SUPPORT)}) if (FAILED(hr)) { sd.SwapEffect = swap; hr = D3D11CreateDeviceAndSwapChain(nullptr, t, nullptr, fg, want, 2, D3D11_SDK_VERSION, &sd, &swap_, &host.dev, &fl, &host.ctx); }
     if (FAILED(hr)) { logLine(LogError, "그래픽카드 초기화 실패"); MessageBoxW(h, L"그래픽카드를 초기화하지 못했습니다.\n그래픽 드라이버를 확인해 주세요.", L"SID Player", MB_ICONERROR); return 1; }
-    { IDXGIDevice1* dd; if (SUCCEEDED(host.dev->QueryInterface(IID_PPV_ARGS(&dd)))) { dd->SetMaximumFrameLatency(1); dd->Release(); } IDXGIFactory* f; if (SUCCEEDED(swap_->GetParent(IID_PPV_ARGS(&f)))) { f->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER); f->Release(); } }
+    { IDXGIFactory* f; if (SUCCEEDED(swap_->GetParent(IID_PPV_ARGS(&f)))) { f->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER); f->Release(); } }
     { IDXGIDevice* dd; IDXGIAdapter* ad; DXGI_ADAPTER_DESC ds; if (SUCCEEDED(host.dev->QueryInterface(IID_PPV_ARGS(&dd)))) { if (SUCCEEDED(dd->GetAdapter(&ad))) { if (SUCCEEDED(ad->GetDesc(&ds))) logLine(LogInfo, "그래픽카드: " + u8(ds.Description) + " · 화면 배율 " + to_string(int(host.scale * 100 + .5f)) + "%"); ad->Release(); } dd->Release(); } }
     { ID3D10Multithread* mt; if (SUCCEEDED(host.dev->QueryInterface(IID_PPV_ARGS(&mt)))) { mt->SetMultithreadProtected(TRUE); mt->Release(); videoDevice = host.dev; } }
-    makeRtv(); DWORD square = 1; DwmSetWindowAttribute(h, 33, &square, sizeof square); BOOL dark = TRUE; DwmSetWindowAttribute(h, 20, &dark, sizeof dark); MARGINS mg{0, 0, 0, 1}; DwmExtendFrameIntoClientArea(h, &mg); ImmAssociateContext(h, nullptr); DragAcceptFiles(h, TRUE);
+    makeRtv(); DWORD square = 1; DwmSetWindowAttribute(h, 33, &square, sizeof square); BOOL dark = TRUE; DwmSetWindowAttribute(h, 20, &dark, sizeof dark); DWORD nc = 1; DwmSetWindowAttribute(h, 2, &nc, sizeof nc); /* 그림자 없음 */ ImmAssociateContext(h, nullptr); DragAcceptFiles(h, TRUE);
     mainCtx = ImGui::CreateContext(); subs.resize(appSubCount); { WNDCLASSEXW sc = wc; sc.style = 0; sc.lpfnWndProc = subProc; sc.lpszClassName = L"SIDPlayerSub"; RegisterClassExW(&sc); }
     auto& io = ImGui::GetIO(); io.IniFilename = nullptr; io.ConfigWindowsMoveFromTitleBarOnly = true; ImGui::StyleColorsDark();
     ImGui_ImplWin32_Init(h); ImGui_ImplDX11_Init(host.dev, host.ctx); appInit(test, dir); auto& st = ImGui::GetStyle(); st.ScaleAllSizes(host.scale); st.FontScaleDpi = host.scale; SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED); ShowWindow(h, test ? SW_SHOWNORMAL : show); UpdateWindow(h);
