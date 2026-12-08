@@ -34,6 +34,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: setup, path: out }
       - uses: actions/upload-artifact@v4
+        with: { name: map, path: build/app.map }
+      - uses: actions/upload-artifact@v4
         with: { name: media, path: st, retention-days: 1 }
   test:
     needs: build
@@ -56,7 +58,21 @@ jobs:
           if ($p.HasExited) { throw '프로그램이 바로 꺼졌습니다' }
           $p.Refresh(); $c = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 10; $p.Refresh()
           "대기 중: 메모리 {0:N0}MB, CPU {1:N2}%" -f ($p.PrivateMemorySize64/1MB), (($p.TotalProcessorTime.TotalSeconds - $c)/10*100)
+          # 창 구석구석에 마우스를 올려 멈추지 않는지 확인
+          Add-Type 'using System;using System.Runtime.InteropServices;public class U{[StructLayout(LayoutKind.Sequential)]public struct R{public int L,T,r,B;}[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r);[DllImport("user32.dll")]public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint f,uint t,out IntPtr o);[DllImport("user32.dll")]public static extern void mouse_event(uint f,int x,int y,uint d,IntPtr e);}'
+          $r0 = New-Object U+R; $null = [U]::GetWindowRect($p.MainWindowHandle, [ref]$r0); $o = [IntPtr]::Zero; $n = 0
+          for ($y = $r0.T + 10; $y -lt $r0.B; $y += 14) { for ($x = $r0.L + 10; $x -lt $r0.r; $x += 22) { $null = [U]::SetCursorPos($x, $y); $n++; if ($y -gt $r0.B - 60 -or $y -lt $r0.T + 60) { Start-Sleep -Milliseconds 30 } }
+            if ([U]::SendMessageTimeout($p.MainWindowHandle, 0, 0, 0, 2, 3000, [ref]$o) -eq [IntPtr]::Zero) { throw "마우스를 올리자 멈춤: y=$y" } }
+          "마우스 올리기 점검: $n 곳 정상"
+          $null = [U]::SetCursorPos($r0.L + 90, $r0.T + 300); Start-Sleep 1; [U]::mouse_event(0x20,0,0,0,0); [U]::mouse_event(0x40,0,0,0,0); Start-Sleep 2; $f = New-Object U+R; $null = [U]::GetWindowRect($p.MainWindowHandle, [ref]$f)
+          [U]::mouse_event(0x20,0,0,0,0); [U]::mouse_event(0x40,0,0,0,0); Start-Sleep 2; $g = New-Object U+R; $null = [U]::GetWindowRect($p.MainWindowHandle, [ref]$g)
+          "휠 버튼: $($r0.r-$r0.L)x$($r0.B-$r0.T) → $($f.r-$f.L)x$($f.B-$f.T) → $($g.r-$g.L)x$($g.B-$g.T)"
+          if (($f.B - $f.T) -le ($r0.B - $r0.T) -or ($g.B - $g.T) -ne ($r0.B - $r0.T)) { throw '휠 버튼 전체 화면 전환 실패' }
+          "영상 연결: .mp4=" + (Get-ItemProperty 'HKCU:\Software\Classes\.mp4').'(default)'
+          if ((Get-ItemProperty 'HKCU:\Software\Classes\.mp4').'(default)' -ne 'SIDPlayer.Video') { throw '영상파일 연결 실패' }
           $null = $p.CloseMainWindow(); if (-not $p.WaitForExit(10000)) { $p.Kill(); throw '정상 종료되지 않음' }
+          Get-Content "$env:APPDATA\SID Player\logs\player.log" -Encoding utf8
+          if (-not ((Get-Content "$env:APPDATA\SID Player\logs\player.log" -Encoding utf8) -match '정상 종료')) { throw '로그 기록 실패' }
           $p = Start-Process -PassThru $exe -ArgumentList "--selftest `"$PWD\st`""
           if (-not $p.WaitForExit(240000)) { $p.Kill(); Get-Content st\result.txt -Encoding utf8; throw '자체 점검 시간 초과' }
           $r = Get-Content st\result.txt -Encoding utf8; $r

@@ -6,7 +6,7 @@ using namespace std;
 static wstring lower(wstring s) { CharLowerBuffW(s.data(), (DWORD)s.size()); return s; }
 static wstring extOf(const wstring& f) { auto p = f.find_last_of(L'.'); return p == wstring::npos ? L"" : lower(f.substr(p)); }
 bool isImage(const wstring& f) { static const set<wstring> e{L".png", L".jpg", L".jpeg", L".tga", L".tif", L".tiff", L".bmp", L".webp"}; return e.count(extOf(f)); }
-bool isVideo(const wstring& f) { static const set<wstring> e{L".mp4", L".mov", L".avi", L".mkv", L".wmv", L".m4v", L".mpg", L".mpeg", L".ts", L".m2ts", L".mts", L".webm", L".flv", L".mxf", L".asf"}; return e.count(extOf(f)); }
+bool isVideo(const wstring& f) { static const set<wstring> e{L".mp4", L".mov", L".avi", L".mkv", L".wmv", L".m4v", L".mpg", L".mpeg", L".ts", L".m2ts", L".mts", L".webm", L".flv", L".asf"}; return e.count(extOf(f)); }
 bool naturalLess(const wstring& a, const wstring& b) { return StrCmpLogicalW(a.c_str(), b.c_str()) < 0; }
 static bool split(const wstring& f, wstring& prefix, int& num, wstring& ext) {
     ext = extOf(f); size_t e = f.size() - ext.size(), s = e; while (s > 0 && iswdigit(f[s - 1]) && e - s < 9) s--;

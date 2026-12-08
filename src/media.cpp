@@ -1,4 +1,5 @@
 #include "media.h"
+#include "log.h"
 #include <mmsystem.h>
 #include <algorithm>
 #include <cmath>
@@ -307,7 +308,7 @@ bool Video::open(bool hw) {
     dec_ = avcodec_alloc_context3(c); avcodec_parameters_to_context(dec_, st->codecpar); dec_->pkt_timebase = st->time_base;
     dec_->thread_count = min(4, max(1, (int)thread::hardware_concurrency() / 2)); dec_->get_format = pickHw;
     if (hw && av_hwdevice_ctx_create(&hwdev_, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) >= 0) { dec_->hw_device_ctx = av_buffer_ref(hwdev_); dec_->extra_hw_frames = 4; }
-    return avcodec_open2(dec_, c, nullptr) >= 0;
+    int e = avcodec_open2(dec_, c, nullptr); logLine(e >= 0 ? LogInfo : LogError, string("동영상 디코더 ") + c->name + (hwdev_ ? ", 그래픽카드 가속 시도" : ", CPU") + (e >= 0 ? "" : " 열기 실패")); return e >= 0;
 }
 void Video::target(int idx, bool playing, int dir, int ahead) {
     { lock_guard l(m_); if (idx == tgt_ && playing == playing_ && dir == dir_ && ahead == ahead_) return; tgt_ = idx; playing_ = playing; dir_ = dir; ahead_ = ahead; dirty_ = true; } cv_.notify_all();
@@ -350,7 +351,7 @@ void Video::run() {
             continue;
         }
         if (e < 0) {
-            if (e != AVERROR_EOF && hwdev_) { if (!open(false)) { failed = true; wake_(); break; } pos = -1; seeked = true; seek(tgt); keep = tgt; continue; }
+            if (e != AVERROR_EOF && hwdev_) { logLine(LogWarn, "그래픽카드 가속 오류 → CPU로 바꿉니다."); if (!open(false)) { failed = true; wake_(); break; } pos = -1; seeked = true; seek(tgt); keep = tgt; continue; }
             eof = true;
             if (pos >= 0 && pos < frames - 1) { frames = pos + 1; }
             if (pos < 0 && firstAfterSeek > 0) { // 끝을 지나 찾은 경우
@@ -369,7 +370,7 @@ void Video::run() {
             AVFrame* src = fr;
             if (fr->format == AV_PIX_FMT_D3D11) {
                 hwUsed = true;
-                if (av_hwframe_transfer_data(sw, fr, 0) < 0) { av_frame_unref(fr); if (!open(false)) { failed = true; wake_(); break; } hwUsed = false; pos = -1; seek(tgt); continue; }
+                if (av_hwframe_transfer_data(sw, fr, 0) < 0) { av_frame_unref(fr); logLine(LogWarn, "그래픽카드 가속 오류 → CPU로 바꿉니다."); if (!open(false)) { failed = true; wake_(); break; } hwUsed = false; pos = -1; seek(tgt); continue; }
                 sw->colorspace = fr->colorspace; sw->color_range = fr->color_range; src = sw;
             }
             ImageP im = conv.toImage(src, false);
@@ -410,7 +411,7 @@ void Audio::run(wstring path, double t) {
         ok = avcodec_open2(d, c, nullptr) >= 0;
     }
     if (ok) ok = waveOutOpen(&wo, WAVE_MAPPER, &wf, (DWORD_PTR)ev, 0, CALLBACK_EVENT) == MMSYSERR_NOERROR;
-    if (!ok) state_ = 2;
+    if (!ok) { state_ = 2; logLine(LogWarn, "소리를 열지 못함"); }
     else {
         double tb = av_q2d(f->streams[as]->time_base), st = f->streams[as]->start_time != AV_NOPTS_VALUE ? f->streams[as]->start_time * tb : 0;
         av_seek_frame(f, as, (int64_t)((t + st) / tb), AVSEEK_FLAG_BACKWARD);

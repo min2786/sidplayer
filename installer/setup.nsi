@@ -73,6 +73,12 @@ Section
   WriteRegStr HKCU "${UNKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
   WriteRegDWORD HKCU "${UNKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
+  ; 새로 설치할 때 지원하는 영상파일을 자동으로 연결
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${If} ${Errors}
+    ExecWait '"$INSTDIR\SID Player.exe" --register-types'
+  ${EndIf}
   ; 폴더 오른쪽 클릭 → SID Player로 재생, 동영상 → 연결 프로그램
   WriteRegStr HKCU "Software\Classes\Directory\shell\SIDPlayer" "" "SID Player로 재생"
   WriteRegStr HKCU "Software\Classes\Directory\shell\SIDPlayer" "Icon" '"$INSTDIR\SID Player.exe"'
@@ -82,11 +88,6 @@ Section
   !macro Ext E
     WriteRegStr HKCU "Software\Classes\${E}\OpenWithList\SID Player.exe" "" ""
   !macroend
-  !insertmacro Ext ".mp4"
-  !insertmacro Ext ".mov"
-  !insertmacro Ext ".avi"
-  !insertmacro Ext ".mkv"
-  !insertmacro Ext ".wmv"
   !insertmacro Ext ".png"
   !insertmacro Ext ".jpg"
   !insertmacro Ext ".tga"
@@ -100,6 +101,7 @@ SectionEnd
 
 Section "Uninstall"
   Call un.CloseApp
+  ExecWait '"$INSTDIR\SID Player.exe" --unregister-types'
   Delete "$INSTDIR\*.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\LICENSES.txt"
