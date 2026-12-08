@@ -254,7 +254,7 @@ static void loadResTex(Tex& t, int id) { // 프로그램 안에 든 PNG
 static size_t memLimit() { size_t l = size_t(cfg.memGB) << 30; return ecoNow ? min<size_t>(l, 512u << 20) : l; }
 static int stripBase(int n) { return clamp(globalPos() - 4, 0, max(0, total() - n)); }
 static void updateWants() {
-    loader.setPolicy(memLimit(), ecoNow ? 1 : clamp((int)thread::hardware_concurrency() / 3, 2, 4), ecoNow);
+    loader.setPolicy(cur && cur->video ? min<size_t>(memLimit(), 384u << 20) : memLimit(), ecoNow ? 1 : clamp((int)thread::hardware_concurrency() / 3, 2, 4), ecoNow);
     if (!cur || cur->count() == 0) { loader.setWants({}); video.reset(); return; }
     k = clamp(k, 0, cur->count() - 1); vector<Job> j;
     if (cur->video) {
@@ -339,7 +339,7 @@ static void runTest() {
     case 16: shot(L"07-grid"); next(1); break;
     case 17: grid = false; loop = true; ra = 10; rb = 20; goPos(12); setPlaying(true); next(2); break;
     case 18: tlog(fmt("range_ok=%d", globalPos() >= 10 && globalPos() <= 20)); setPlaying(false); loop = false; resetRange(); { vector<wstring> v{testDir + L"\\media\\video.mp4"}; tab = 0; appOpen(v); } next(3); break;
-    case 19: tlog(fmt("video playing=%d pos=%d frames=%d shown=%d audio=%.2f hw=%d", playing, k, cur ? cur->count() : 0, cur && shownKey == cur->key(k), audio.clock(), video ? (int)video->hwUsed : 0)); shot(L"08-video"); next(1); break;
+    case 19: tlog(fmt("av_diff=%.3f", audio.clock() >= 0 ? k / cur->fps - audio.clock() : 0.0)); tlog(fmt("video playing=%d pos=%d frames=%d shown=%d audio=%.2f hw=%d", playing, k, cur ? cur->count() : 0, cur && shownKey == cur->key(k), audio.clock(), video ? (int)video->hwUsed : 0)); shot(L"08-video"); next(1); break;
     case 20: setPlaying(false); goPos(50); next(1); break;
     case 21: tlog(fmt("video_seek k=%d shown=%d", k, shownKey == cur->key(k))); step(-1); next(0.6); break;
     case 22: tlog(fmt("video_back k=%d shown=%d", k, shownKey == cur->key(k))); step(-1); next(0.6); break;
@@ -549,8 +549,9 @@ static void drawControls(ImVec2 a, ImVec2 b) {
     x -= B + px(4); if (iconBtn("mute", muted ? IC_SPEAKER0 : IC_VOL, {x, y}, {B, B}, TX, "음소거 (M)")) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
     auto zc = [&](float z) { auto v = ImGui::GetMainViewport(); ImVec2 c{v->Pos.x, v->Pos.y}; zoomBy(z, c, c); }; x -= B; if (iconBtn("zin", IC_ZIN, {x, y}, {B, B}, TX, "확대 (Ctrl+휠)")) zc(1.25f); x -= B; if (iconBtn("zout", IC_ZOUT, {x, y}, {B, B}, TX, "축소 (Ctrl+휠)")) zc(0.8f);
     x -= B; if (iconBtn("alpha", IC_ALPHA, {x, y}, {B, B}, showAlpha ? AC : TX, "투명한 곳을 체크무늬로 보기 (A)", 15)) { showAlpha = !showAlpha; if (showAlpha && cur && !shownAlpha) toast("이 이미지에는 투명한 곳이 없습니다."); }
-    x -= px(102); if (x > left && textBtn("simb", "유사성 검사", {x, y + px(1)}, {px(96), px(26)}, P2, TX, "앞뒤 프레임 비교 창", IC_WAVE, AC, 13)) wSim = !wSim;
-    x -= px(62); if (x > left && textBtn("ins", "검수", {x, y + px(1)}, {px(58), px(26)}, P2, TX, "누락·오류 이미지 찾기", IC_SEARCH, 0, 13)) { if (wInspect) wInspect = false; else { wInspect = true; if (cur && !scan.running()) startScan(true); } }
+    bool narrow = x - px(168) < left; float sw = px(narrow ? 28 : 96), iw = px(narrow ? 28 : 58); // 창이 좁으면 아이콘만
+    x -= sw + px(6); if (textBtn("simb", narrow ? "" : "유사성 검사", {x, y + px(1)}, {sw, px(26)}, P2, TX, "유사성 검사: 앞뒤 프레임 비교", IC_WAVE, AC, 13)) wSim = !wSim;
+    x -= iw + px(4); if (textBtn("ins", narrow ? "" : "검수", {x, y + px(1)}, {iw, px(26)}, P2, TX, "검수: 누락·오류 이미지 찾기", IC_SEARCH, 0, 13)) { if (wInspect) wInspect = false; else { wInspect = true; if (cur && !scan.running()) startScan(true); } }
 }
 static void drawSide(ImVec2 a, ImVec2 b) {
     auto d = ImGui::GetWindowDrawList(); d->AddRectFilled(a, b, PN); d->AddRectFilled(a, {a.x + px(1), b.y}, LN); a.x += px(1); float W = b.x - a.x, y = a.y, th = px(32);

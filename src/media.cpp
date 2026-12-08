@@ -401,7 +401,7 @@ double Audio::clock() {
 void Audio::run(wstring path, double t) {
     AVFormatContext* f = nullptr; AVCodecContext* d = nullptr; SwrContext* sw = nullptr; const AVCodec* c = nullptr; int as = -1;
     HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    const int NB = 8, BS = 960 * 4; vector<vector<char>> bufs(NB, vector<char>(BS)); vector<WAVEHDR> hd(NB);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); const int NB = 12, BS = 960 * 4; vector<vector<char>> bufs(NB, vector<char>(BS)); vector<WAVEHDR> hd(NB);
     WAVEFORMATEX wf{WAVE_FORMAT_PCM, 2, 48000, 48000 * 4, 4, 16, 0}; HWAVEOUT wo = nullptr;
     bool ok = openFmt(path, f) && (as = av_find_best_stream(f, AVMEDIA_TYPE_AUDIO, -1, -1, &c, 0)) >= 0 && c;
     if (ok) {
