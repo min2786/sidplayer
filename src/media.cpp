@@ -3,7 +3,9 @@
 #include <mmsystem.h>
 #include <algorithm>
 #include <cmath>
+#include <d3d11.h>
 extern "C" {
+#include <libavutil/hwcontext_d3d11va.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
@@ -134,6 +136,14 @@ ImageP ImageDecoder::toImage(const AVFrame* f, bool half) {
     if (im->alpha) { bool any = false; for (size_t i = 3, e = size_t(im->w) * im->h * 4; i < e; i += 4) if (im->px[i] != 255) { any = true; break; } im->alpha = any; }
     return im;
 }
+ImageP ImageDecoder::toYuv(const AVFrame* f) {
+    bool nv = f->format == AV_PIX_FMT_NV12, i420 = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P; if (!nv && !i420) return nullptr; int cs = srcCs(f); if (cs == SWS_CS_BT2020) return nullptr;
+    auto im = make_shared<Image>(); im->yuv = true; im->w = im->fw = f->width; im->h = im->fh = f->height; im->full = f->format == AV_PIX_FMT_YUVJ420P || f->color_range == AVCOL_RANGE_JPEG; im->bt709 = cs == SWS_CS_ITU709;
+    int w = im->w, h = im->h, cw = (w + 1) / 2, ch = (h + 1) / 2; im->px.resize(size_t(w) * h + size_t(cw) * 2 * ch); uint8_t* o = im->px.data();
+    for (int y = 0; y < h; y++) memcpy(o + size_t(y) * w, f->data[0] + (ptrdiff_t)y * f->linesize[0], w); o += size_t(w) * h;
+    for (int y = 0; y < ch; y++, o += cw * 2) if (nv) memcpy(o, f->data[1] + (ptrdiff_t)y * f->linesize[1], cw * 2); else { auto u = f->data[1] + (ptrdiff_t)y * f->linesize[1], v = f->data[2] + (ptrdiff_t)y * f->linesize[2]; for (int x = 0; x < cw; x++) { o[x * 2] = u[x]; o[x * 2 + 1] = v[x]; } }
+    return im;
+}
 ImageP ImageDecoder::scaled(const Image& im, int w, int h) {
     auto t = make_shared<Image>(); t->w = w; t->h = h; t->fw = im.fw; t->fh = im.fh; t->px.resize(size_t(w) * h * 4 + 64);
     swsT_ = sws_getCachedContext(swsT_, im.w, im.h, AV_PIX_FMT_BGRA, w, h, AV_PIX_FMT_BGRA, SWS_AREA, nullptr, nullptr, nullptr);
@@ -148,6 +158,17 @@ Sig ImageDecoder::gray(const Image& im, int w, int h) {
     const uint8_t* s[4] = {im.px.data()}; int sl[4] = {im.w * 4}; uint8_t* d[4] = {g.data()}; int dl[4] = {w};
     if (swsG_) sws_scale(swsG_, s, sl, 0, im.h, d, dl);
     g.resize(size_t(w) * h); return g;
+}
+static ImageP yuvThumb(const Image& im) {
+    auto t = make_shared<Image>(); int W = THUMBW, H = max(2, int(THUMBW * (double)im.fh / im.fw + .5)), cw = (im.w + 1) / 2; t->w = W; t->h = H; t->fw = im.fw; t->fh = im.fh; t->px.resize(size_t(W) * H * 4); const uint8_t *Y = im.px.data(), *C = Y + size_t(im.w) * im.h; int sx = max(1, im.w / W), sy = max(1, im.h / H);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        int px = int((long long)x * im.w / W), py = int((long long)y * im.h / H), qx = min(im.w - 1, px + sx / 2), qy = min(im.h - 1, py + sy / 2); int l = (Y[size_t(py) * im.w + px] + Y[size_t(py) * im.w + qx] + Y[size_t(qy) * im.w + px] + Y[size_t(qy) * im.w + qx] + 2) / 4; auto c = C + size_t(qy / 2) * cw * 2 + qx / 2 * 2;
+        float yy = im.full ? l : (l - 16) * 1.164f, u = c[0] - 128.f, v = c[1] - 128.f; if (!im.full) { u *= 1.138f; v *= 1.138f; } float R = im.bt709 ? yy + 1.5748f * v : yy + 1.402f * v, G = im.bt709 ? yy - .1873f * u - .4681f * v : yy - .3441f * u - .7141f * v, B = im.bt709 ? yy + 1.8556f * u : yy + 1.772f * u; auto o = &t->px[(size_t(y) * W + x) * 4]; auto cl = [](float f) { return (uint8_t)clamp(f, 0.f, 255.f); }; o[0] = cl(B); o[1] = cl(G); o[2] = cl(R); o[3] = 255;
+    }
+    return t;
+}
+static Sig yuvSig(const Image& im) {
+    Sig g(SIGW * SIGH); for (int y = 0; y < SIGH; y++) for (int x = 0; x < SIGW; x++) { int s = 0; for (int j = 0; j < 8; j++) for (int i = 0; i < 8; i++) s += im.px[size_t((y * 8 + j) * (long long)im.h / (SIGH * 8)) * im.w + (x * 8 + i) * (long long)im.w / (SIGW * 8)]; g[y * SIGW + x] = uint8_t(s / 64); } return g;
 }
 static ImageP makeThumb(ImageDecoder& d, const Image& im) { return d.scaled(im, THUMBW, max(2, int(THUMBW * (double)im.fh / im.fw + .5))); }
 
@@ -202,6 +223,7 @@ void Loader::dropItem(uint32_t uid) {
     for (auto i = cache_.begin(); i != cache_.end();) if (i->first >> 32 == uid) { total_ -= i->second.im->px.size(); i = cache_.erase(i); } else ++i;
     erase_if(thumbs_, [&](auto& e) { return e.first >> 32 == uid; }); erase_if(failed_, [&](auto k) { return k >> 32 == uid; });
 }
+void Loader::clear() { lock_guard l(m_); cache_.clear(); thumbs_.clear(); failed_.clear(); wants_.clear(); rank_.clear(); total_ = 0; }
 vector<LoadResult> Loader::drain() { lock_guard l(m_); return std::move(results_); }
 void Loader::run() {
     ImageDecoder dec; bool idle = false;
@@ -297,6 +319,7 @@ static AVPixelFormat pickHw(AVCodecContext* c, const AVPixelFormat* f) {
     for (auto p = f; *p != AV_PIX_FMT_NONE; p++) if (!(av_pix_fmt_desc_get(*p)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *p;
     return AV_PIX_FMT_NONE;
 }
+void* videoDevice = nullptr;
 Video::Video(const wstring& p, uint32_t u, const VideoInfo& i, Loader& l, bool hw, function<void()> w) : frames(i.frames), uid(u), path_(p), info_(i), loader_(l), hw_(hw), wake_(w) { th_ = thread([this] { run(); }); }
 Video::~Video() { { lock_guard l(m_); stop_ = true; } cv_.notify_all(); th_.join(); close(); }
 void Video::close() { avcodec_free_context(&dec_); avformat_close_input(&fmt_); av_buffer_unref(&hwdev_); }
@@ -307,7 +330,10 @@ bool Video::open(bool hw) {
     for (unsigned i = 0; i < fmt_->nb_streams; i++) if ((int)i != vs_) fmt_->streams[i]->discard = AVDISCARD_ALL;
     dec_ = avcodec_alloc_context3(c); avcodec_parameters_to_context(dec_, st->codecpar); dec_->pkt_timebase = st->time_base;
     dec_->thread_count = min(4, max(1, (int)thread::hardware_concurrency() / 2)); dec_->get_format = pickHw;
-    if (hw && av_hwdevice_ctx_create(&hwdev_, AV_HWDEVICE_TYPE_D3D11VA, nullptr, nullptr, 0) >= 0) { dec_->hw_device_ctx = av_buffer_ref(hwdev_); dec_->extra_hw_frames = 4; }
+    if (hw && videoDevice && (hwdev_ = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_D3D11VA))) {
+        auto h = (AVD3D11VADeviceContext*)((AVHWDeviceContext*)hwdev_->data)->hwctx; h->device = (ID3D11Device*)videoDevice; h->device->AddRef(); if (av_hwdevice_ctx_init(hwdev_) < 0) av_buffer_unref(&hwdev_);
+    }
+    if (hwdev_) { dec_->thread_count = 1; dec_->hw_device_ctx = av_buffer_ref(hwdev_); dec_->extra_hw_frames = 4; }
     int e = avcodec_open2(dec_, c, nullptr); logLine(e >= 0 ? LogInfo : LogError, string("동영상 디코더 ") + c->name + (hwdev_ ? ", 그래픽카드 가속 시도" : ", CPU") + (e >= 0 ? "" : " 열기 실패")); return e >= 0;
 }
 void Video::target(int idx, bool playing, int dir, int ahead) {
@@ -329,7 +355,7 @@ void Video::run() {
         {
             unique_lock l(m_);
             while (!stop_) {
-                bool need = !loader_.has(makeKey(uid, tgt_)), more = playing_ && !eof && pos < tgt_ + ahead_ && pos < frames - 1;
+                bool need = !loader_.has(makeKey(uid, tgt_)), more = !eof && (playing_ || (pos >= tgt_ && sought < 0)) && pos < tgt_ + ahead_ && pos < frames - 1;
                 if (dirty_ || need || more) { if (!need && !more) { dirty_ = false; cv_.wait(l); continue; } break; }
                 cv_.wait_for(l, chrono::milliseconds(500));
             }
@@ -373,10 +399,10 @@ void Video::run() {
                 if (av_hwframe_transfer_data(sw, fr, 0) < 0) { av_frame_unref(fr); logLine(LogWarn, "그래픽카드 가속 오류 → CPU로 바꿉니다."); if (!open(false)) { failed = true; wake_(); break; } hwUsed = false; pos = -1; seek(tgt); continue; }
                 sw->colorspace = fr->colorspace; sw->color_range = fr->color_range; src = sw;
             }
-            ImageP im = conv.toImage(src, false);
+            ImageP im = conv.toYuv(src); if (!im) im = conv.toImage(src, false);
             if (im) {
                 if (dec_->codec_id == AV_CODEC_ID_H264 || dec_->codec_id == AV_CODEC_ID_HEVC) im->alpha = false;
-                Sig sig = conv.gray(*im, SIGW, SIGH); ImageP th = makeThumb(conv, *im);
+                Sig sig; if (sigs) sig = im->yuv ? yuvSig(*im) : conv.gray(*im, SIGW, SIGH); ImageP th = im->yuv ? yuvThumb(*im) : makeThumb(conv, *im);
                 for (int g = max(pos + 1, idx - 4); pos >= 0 && g < idx; g++) if (prev && g >= keep) loader_.insert(makeKey(uid, g), prev, {}, nullptr);
                 if (idx > tgt && !loader_.has(makeKey(uid, tgt)) && (pos < tgt)) loader_.insert(makeKey(uid, tgt), prev ? prev : im, {}, nullptr);
                 loader_.insert(makeKey(uid, idx), im, std::move(sig), th); prev = im; errs = 0;

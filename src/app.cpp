@@ -6,6 +6,7 @@
 #include "model.h"
 #include "update.h"
 #include "imgui.h"
+#include <d3dcompiler.h>
 #include <psapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -234,15 +235,16 @@ static void pollWatch() {
 }
 
 // ================================================================ 텍스처
-struct Tex { ID3D11Texture2D* t = nullptr; ID3D11ShaderResourceView* v = nullptr; int w = 0, h = 0; uint64_t use = 0; void free() { if (v) v->Release(); if (t) t->Release(); t = nullptr; v = nullptr; } };
-static Tex frameTex, iconTex, logoTex; static unordered_map<uint64_t, Tex> thumbTex; static uint64_t texUse = 0; static ID3D11SamplerState* smooth = nullptr; static ID3D11BlendState* opaque = nullptr;
-static void upload(Tex& x, const uint8_t* px, int w, int h, bool mips) {
-    if (!x.t || x.w != w || x.h != h) {
-        x.free(); x.w = w; x.h = h; D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = mips ? 0 : 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (mips ? D3D11_BIND_RENDER_TARGET : 0); d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
+struct Tex { ID3D11Texture2D* t = nullptr; ID3D11ShaderResourceView* v = nullptr; int w = 0, h = 0; DXGI_FORMAT f = DXGI_FORMAT_UNKNOWN; uint64_t use = 0; void free() { if (v) v->Release(); if (t) t->Release(); t = nullptr; v = nullptr; } };
+static Tex frameTex, uvTex; static bool shownYuv = false; static ID3D11PixelShader* yuvPs = nullptr; static ID3D11Buffer* yuvCb = nullptr; struct YuvCb { float a[4], b[4]; }; static YuvCb yuvVals;
+static Tex iconTex, logoTex; static unordered_map<uint64_t, Tex> thumbTex; static uint64_t texUse = 0; static ID3D11SamplerState* smooth = nullptr; static ID3D11BlendState* opaque = nullptr;
+static void upload(Tex& x, const uint8_t* px, int w, int h, bool mips, DXGI_FORMAT f = DXGI_FORMAT_B8G8R8A8_UNORM) {
+    if (!x.t || x.w != w || x.h != h || x.f != f) {
+        x.free(); x.w = w; x.h = h; x.f = f; D3D11_TEXTURE2D_DESC d{}; d.Width = w; d.Height = h; d.MipLevels = mips ? 0 : 1; d.ArraySize = 1; d.Format = f; d.SampleDesc.Count = 1; d.BindFlags = D3D11_BIND_SHADER_RESOURCE | (mips ? D3D11_BIND_RENDER_TARGET : 0); d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
         if (FAILED(host.dev->CreateTexture2D(&d, nullptr, &x.t))) { x.t = nullptr; return; }
         host.dev->CreateShaderResourceView(x.t, nullptr, &x.v);
     }
-    host.ctx->UpdateSubresource(x.t, 0, nullptr, px, w * 4, 0); if (mips) host.ctx->GenerateMips(x.v);
+    host.ctx->UpdateSubresource(x.t, 0, nullptr, px, w * (f == DXGI_FORMAT_R8_UNORM ? 1 : f == DXGI_FORMAT_R8G8_UNORM ? 2 : 4), 0); if (mips) host.ctx->GenerateMips(x.v);
 }
 static ImTextureRef ref(Tex& t) { return ImTextureRef((ImTextureID)(intptr_t)t.v); }
 static Tex* thumbOf(uint64_t key) {
@@ -259,13 +261,13 @@ static void loadResTex(Tex& t, int id) { // 프로그램 안에 든 PNG
 static size_t memLimit() { size_t l = size_t(cfg.memGB) << 30; return ecoNow ? min<size_t>(l, 512u << 20) : l; }
 static int stripBase(int n) { return globalPos() - n / 2; }  // 지금 프레임이 언제나 한가운데
 static void updateWants() {
-    loader.setPolicy(cur && cur->video ? min<size_t>(memLimit(), 384u << 20) : memLimit(), ecoNow ? 1 : clamp((int)thread::hardware_concurrency() / 3, 2, 4), ecoNow);
+    size_t vf = cur ? size_t(cur->w) * cur->h * 3 / 2 : 0; loader.setPolicy(cur && cur->video ? min<size_t>(memLimit(), max<size_t>(vf * (playing ? 10 : 20), 16u << 20)) : memLimit(), ecoNow ? 1 : clamp((int)thread::hardware_concurrency() / 3, 2, 4), ecoNow);
     if (!cur || cur->count() == 0) { loader.setWants({}); video.reset(); return; }
     k = clamp(k, 0, cur->count() - 1); vector<Job> j;
     if (cur->video) {
         if (!video || video->uid != cur->uid) { video.reset(); video = make_unique<Video>(cur->path, cur->uid, cur->vi, loader, cfg.hw, wake); }
-        size_t fb = size_t(cur->w) * cur->h * 4; int ahead = clamp<int>(int(memLimit() / 4 / max<size_t>(1, fb)), 3, 8);
-        video->target(k, playing, dir, ahead);
+        int ahead = 6;
+        video->sigs = wSim; video->target(k, playing, dir, ahead);
         for (int i = 0; i <= ahead + 1 && k + i < cur->count(); i++) j.push_back({cur->key(k + i), L""});
         for (int i = 1; i < 13 && k - i >= 0; i++) j.push_back({cur->key(k - i), L""});
     } else {
@@ -317,11 +319,12 @@ static void advance() {
 }
 
 // ================================================================ 자체 점검(--selftest)
+static void closeMedia(); static void togglePlay();
 static bool testing = false; static wstring testDir; static int testStep = 0; static double testAt = 0; static FILE* testLog = nullptr;
 static void tlog(const string& s) { if (testLog) { fprintf(testLog, "%s\n", s.c_str()); fflush(testLog); } }
 static void shot(const wchar_t* n) { host.shot = testDir + L"\\" + n + L".bmp"; redraw = 4; }
 static size_t memMB() { PROCESS_MEMORY_COUNTERS_EX m{sizeof m}; GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&m, sizeof m); return m.PrivateUsage >> 20; }
-static int testVal = 0;
+static int testVal = 0; static double testCpu = 0;
 static void runTest() {
     double n = nowSec(); if (n < testAt) return; auto next = [&](double s) { testStep++; testAt = n + s; redraw = 3; };
     switch (testStep) {
@@ -343,15 +346,15 @@ static void runTest() {
     case 15: showAlpha = false; grid = true; next(3); break;
     case 16: host.setFullscreen(true); grid = false; cfg.fsStrip = true; loop = true; ra = 30; rb = 34; goPos(32); shot(L"07-fullscreen"); next(1); break;
     case 17: host.setFullscreen(false); grid = false; loop = true; ra = 10; rb = 20; goPos(12); setPlaying(true); next(2); break;
-    case 18: tlog(fmt("range_ok=%d", globalPos() >= 10 && globalPos() <= 20)); setPlaying(false); loop = false; resetRange(); { vector<wstring> v{testDir + L"\\media\\video.mp4"}; tab = 0; appOpen(v); } next(3); break;
-    case 19: tlog(fmt("av_diff=%.3f", audio.clock() >= 0 ? k / cur->fps - audio.clock() : 0.0)); tlog(fmt("video playing=%d pos=%d frames=%d shown=%d audio=%.2f hw=%d", playing, k, cur ? cur->count() : 0, cur && shownKey == cur->key(k), audio.clock(), video ? (int)video->hwUsed : 0)); shot(L"08-video"); next(1); break;
+    case 18: tlog(fmt("range_ok=%d", globalPos() >= 10 && globalPos() <= 20)); setPlaying(false); loop = false; resetRange(); { FILETIME c, e, kk, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &kk, &u); testCpu = ((uint64_t(kk.dwHighDateTime) << 32 | kk.dwLowDateTime) + (uint64_t(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 1e7; vector<wstring> v{testDir + L"\\media\\video.mp4"}; tab = 0; appOpen(v); } next(3); break;
+    case 19: tlog(fmt("video_mem=%d cpu_total=%.2f", (int)memMB(), [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return ((uint64_t(k.dwHighDateTime) << 32 | k.dwLowDateTime) + (uint64_t(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 1e7; }() - testCpu)); tlog(fmt("av_diff=%.3f", audio.clock() >= 0 ? k / cur->fps - audio.clock() : 0.0)); tlog(fmt("video playing=%d pos=%d frames=%d shown=%d audio=%.2f hw=%d", playing, k, cur ? cur->count() : 0, cur && shownKey == cur->key(k), audio.clock(), video ? (int)video->hwUsed : 0)); shot(L"08-video"); next(1); break;
     case 20: setPlaying(false); goPos(50); next(1); break;
     case 21: tlog(fmt("video_seek k=%d shown=%d", k, shownKey == cur->key(k))); step(-1); next(0.6); break;
     case 22: tlog(fmt("video_back k=%d shown=%d", k, shownKey == cur->key(k))); step(-1); next(0.6); break;
     case 23: tlog(fmt("video_back k=%d shown=%d", k, shownKey == cur->key(k))); goPos(total() - 1); next(1); break;
     case 24: tlog(fmt("video_end k=%d of %d shown=%d", k, cur->count(), shownKey == cur->key(k))); { vector<wstring> v{testDir + L"\\media\\prores.mov"}; tab = 0; appOpen(v); } next(3); break;
     case 25: tlog(fmt("prores k=%d of %d shown=%d alpha=%d", k, cur->count(), shownKey != 0 && shownKey >> 32 == cur->uid, shownAlpha)); setPlaying(false); tab = 1; wUpdate = true; updater.check(wake); next(5); break;
-    case 26: tlog(fmt("update_state=%d ver=%s err=%s", (int)updater.state.load(), updater.version().c_str(), updater.error().c_str())); shot(L"09-update"); next(1); break;
+    case 26: { closeMedia(); bool a = !cur && !lists[0].empty(); togglePlay(); tlog(fmt("stop_ok=%d mem=%d", a && cur && cur->video, (int)memMB())); closeMedia(); } tlog(fmt("update_state=%d ver=%s err=%s", (int)updater.state.load(), updater.version().c_str(), updater.error().c_str())); shot(L"09-update"); next(1); break;
     case 27: wUpdate = false; wLog = true; wAssoc = true; tlog(fmt("log_lines=%d", (int)logTail().size())); shot(L"10-log"); next(2); break;
     case 28: tlog(fmt("end_mem_mb=%d", (int)memMB())); tlog("done=1"); fclose(testLog); testLog = nullptr; host.quit(); next(100); break;
     }
@@ -383,7 +386,7 @@ bool appTick() {
     pollWatch(); if (testing) runTest(); advance();
     if (cur && cur->count()) {
         k = clamp(k, 0, cur->count() - 1); uint64_t key = cur->key(k);
-        if (key != shownKey || shownHalf) if (auto im = loader.get(key)) if (key != shownKey || !im->half) { upload(frameTex, im->px.data(), im->w, im->h, true); shownKey = key; shownHalf = im->half; shownAlpha = im->alpha; shownW = im->fw; shownH = im->fh; if (shownHalf && !playing && !scrubbing) wantsDirty = true; redraw = max(redraw, 1); }
+        if (key != shownKey || shownHalf) if (auto im = loader.get(key)) if (key != shownKey || !im->half) { if (im->yuv && yuvPs) { upload(frameTex, im->px.data(), im->w, im->h, true, DXGI_FORMAT_R8_UNORM); upload(uvTex, im->px.data() + size_t(im->w) * im->h, (im->w + 1) / 2, (im->h + 1) / 2, true, DXGI_FORMAT_R8G8_UNORM); yuvVals = {{im->full ? 0 : 16 / 255.f, im->full ? 1 : 255 / 219.f, im->full ? 1 : 255 / 224.f, 0}, {im->bt709 ? 1.5748f : 1.402f, im->bt709 ? .1873f : .3441f, im->bt709 ? .4681f : .7141f, im->bt709 ? 1.8556f : 1.772f}}; host.ctx->UpdateSubresource(yuvCb, 0, nullptr, &yuvVals, 0, 0); } else upload(frameTex, im->px.data(), im->w, im->h, true); shownYuv = im->yuv; shownKey = key; shownHalf = im->half; shownAlpha = im->alpha; shownW = im->fw; shownH = im->fh; if (shownHalf && !playing && !scrubbing) wantsDirty = true; redraw = max(redraw, 1); }
     }
     if (wantsDirty) { wantsDirty = false; updateWants(); }
     static Updater::State us = Updater::Idle; if (updater.state != us) { us = updater.state; redraw = 3; if (us == Updater::Failed) logLine(LogWarn, "업데이트: " + updater.error()); else if (us == Updater::Latest) L("업데이트: 최신 버전"); else if (us == Updater::Available) L("업데이트: 새 버전 " + updater.version()); else if (us == Updater::Ready) L("업데이트: 설치 시작 " + updater.version()); if (us == Updater::Available) { wUpdate = true; if (host.updateNow) updater.download(wake); } if (us == Updater::Ready) { if (updater.launch()) { saveCfg(); host.quit(); } else toast("설치 파일을 실행하지 못했습니다."); } }
@@ -395,7 +398,7 @@ bool appTick() {
 double appWait() {
     if (redraw > 0) return 0;
     double w = testing ? 0.05 : 1.0;
-    if (playing && cur) w = cur->video ? 0.004 : clamp(nextDue - nowSec(), 0.001, 0.05);
+    if (playing && cur) w = cur->video ? clamp(1 / cur->fps * .25, 0.004, 0.012) : clamp(nextDue - nowSec(), 0.001, 0.05);
     if (toastEnd) w = min(w, max(0.02, toastEnd - nowSec()));
     return w;
 }
@@ -430,6 +433,7 @@ static bool primary(const char* l, ImVec2 sz) {
     bool r = ImGui::Button(l, sz); ImGui::PopFont(); ImGui::PopStyleColor(4); return r;
 }
 static void setOpaque(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(opaque, nullptr, ~0u); host.ctx->PSSetSamplers(0, 1, &smooth); }
+static void setYuv(const ImDrawList*, const ImDrawCmd*) { host.ctx->OMSetBlendState(opaque, nullptr, ~0u); host.ctx->PSSetSamplers(0, 1, &smooth); host.ctx->PSSetShader(yuvPs, nullptr, 0); host.ctx->PSSetConstantBuffers(0, 1, &yuvCb); host.ctx->PSSetShaderResources(1, 1, &uvTex.v); }
 static void setSmooth(const ImDrawList*, const ImDrawCmd*) { host.ctx->PSSetSamplers(0, 1, &smooth); }
 
 static vector<wstring> pick(bool folders) {
@@ -492,7 +496,7 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
             ImVec2 m{max(a.x, p.x), max(a.y, p.y)}, n{min(b.x, q.x), min(b.y, q.y)}; d->AddRectFilled(m, n, C(208, 208, 208)); float cs = px(12);
             for (int y = 0; m.y + y * cs < n.y; y++) for (int x = y & 1; m.x + x * cs < n.x; x += 2) d->AddRectFilled({m.x + x * cs, m.y + y * cs}, {min(n.x, m.x + (x + 1) * cs), min(n.y, m.y + (y + 1) * cs)}, C(154, 154, 154));
         }
-        d->AddCallback(showAlpha ? setSmooth : setOpaque, nullptr); d->AddImage(ref(frameTex), p, q); d->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr); d->PopClipRect();
+        d->AddCallback(shownYuv ? setYuv : showAlpha ? setSmooth : setOpaque, nullptr); d->AddImage(ref(frameTex), p, q); d->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr); d->PopClipRect();
     }
     if (cfg.osd && cur->count()) {
         struct Ln { string s; ImU32 c; float sz; }; vector<Ln> l; l.push_back({fmt("%d × %d · %.2f fps", shownW ? shownW : cur->w, shownH ? shownH : cur->h, cur->fps) + (zoom != 1 && shownW ? fmt("   확대 %d%%", int(zoom * 100 + .5f)) : ""), DM, 14});
@@ -559,9 +563,15 @@ static bool field(const char* id, string& text, ImVec2 p, float w, const char* t
     bool r = ImGui::InputText(id, buf[i], 32, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll); if (ImGui::IsItemActive()) { editing = i; redraw = max(redraw, 1); } else if (editing == i) editing = -1; if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
     ImGui::PopStyleColor(); ImGui::PopStyleVar(2); ImGui::PopFont(); if (r) text = buf[i]; return r;
 }
+static void closeMedia(); static uint32_t lastUid = 0;
+static void togglePlay() { // 멈춘 뒤 다시 누르면 마지막에 보던 항목부터
+    if (cur) { setPlaying(!playing); return; } int li = tab, idx = sel >= 0 ? sel : 0; if (sel < 0) for (int l = 0; l < 2; l++) for (int i = 0; i < (int)lists[l].size(); i++) if (lists[l][i]->uid == lastUid) { li = l; idx = i; }
+    if (idx < (int)lists[li].size()) activate(li, idx, true);
+}
 static void drawControls(ImVec2 a, ImVec2 b) {
     auto d = ImGui::GetWindowDrawList(); d->AddRectFilled(a, b, PN); float y = a.y + px(2), x = a.x + px(8), B = px(28); auto ib = [&](const char* id, int ic, ImU32 c, const char* tip, float sz = 17) { bool r = iconBtn(id, ic, {x, y}, {B, B}, c, tip, sz); x += B + px(2); return r; };
-    if (iconBtn("play", playing ? IC_PAUSE : IC_PLAY, {x, y}, {px(40), B}, ON, "재생 / 일시정지 (스페이스바)", 17, AC)) setPlaying(!playing); x += px(46);
+    if (iconBtn("play", playing ? IC_PAUSE : IC_PLAY, {x, y}, {px(40), B}, ON, "재생 / 일시정지 (스페이스바)", 17, AC)) togglePlay(); x += px(44);
+    { ImVec2 p{x, y}; ImGui::SetCursorScreenPos(p); bool hit = ImGui::InvisibleButton("stop", {B, B}), h = ImGui::IsItemHovered(); if (h) { d->AddRectFilled(p, {p.x + B, p.y + B}, HV, px(4)); ImGui::SetTooltip("멈춤 (S): 영상을 끄고 처음 화면으로. 재생목록은 그대로 있습니다."); } d->AddRectFilled({p.x + px(8), p.y + px(8)}, {p.x + px(20), p.y + px(20)}, cur ? TX : C(110, 110, 110), px(1)); if (hit && cur) closeMedia(); x += B + px(4); }
     if (ib("first", IC_FIRST, TX, "처음으로 (Home)")) { setPlaying(false); goPos(0); } if (ib("prev", IC_PREV, TX, "이전 프레임 (←)")) step(-1); if (ib("next", IC_NEXT, TX, "다음 프레임 (→)")) step(1); if (ib("last", IC_LAST, TX, "끝으로 (End)")) { setPlaying(false); goPos(total() - 1); }
     if (ib("loop", IC_LOOP, loop ? AC : TX, "반복 재생. I·O 키로 구간을 정하면 그 구간만 반복")) { loop = !loop; }
     if (textBtn("in", "I", {x, y + px(2)}, {px(24), px(24)}, P2, YE, "구간 시작 (I)")) setIn(); x += px(26); if (textBtn("out", "O", {x, y + px(2)}, {px(24), px(24)}, P2, YE, "구간 끝 (O) · 구간 지우기 (Backspace)")) setOut(); x += px(34);
@@ -743,13 +753,13 @@ const int appSubCount = 7;
 void appDrawSub(int i) { subNow = i; S = host.scale; appSubs[i].draw(); }
 static void keys() {
     auto& io = ImGui::GetIO(); if (io.WantTextInput) return; auto K = [](ImGuiKey k, bool rep = false) { return ImGui::IsKeyPressed(k, rep); };
-    if (K(ImGuiKey_Space)) setPlaying(!playing); int m = io.KeyShift ? 10 : 1; if (K(ImGuiKey_RightArrow, true)) step(m); if (K(ImGuiKey_LeftArrow, true)) step(-m); if (K(ImGuiKey_Home)) { setPlaying(false); goPos(0); } if (K(ImGuiKey_End)) { setPlaying(false); goPos(total() - 1); }
+    if (K(ImGuiKey_Space)) togglePlay(); if (K(ImGuiKey_S) && cur) closeMedia(); int m = io.KeyShift ? 10 : 1; if (K(ImGuiKey_RightArrow, true)) step(m); if (K(ImGuiKey_LeftArrow, true)) step(-m); if (K(ImGuiKey_Home)) { setPlaying(false); goPos(0); } if (K(ImGuiKey_End)) { setPlaying(false); goPos(total() - 1); }
     for (int s : {1, -1}) if (K(s > 0 ? ImGuiKey_UpArrow : ImGuiKey_DownArrow, true)) { cfg.volume = clamp(cfg.volume + s * 5, 0.f, 100.f); muted = false; audio.volume = cfg.volume / 100; toast(fmt("음량 %d", (int)cfg.volume), 1); }
     if (K(ImGuiKey_F12)) wLog = !wLog; if (K(ImGuiKey_F3)) menuLater = 1; if (K(ImGuiKey_F2)) menuLater = 2; if (K(ImGuiKey_F4) && !io.KeyAlt && cur) closeMedia(); if (K(ImGuiKey_F5)) wSettings = !wSettings; if (K(ImGuiKey_F6)) { cfg.side = !cfg.side; saveCfg(); } if (K(ImGuiKey_F8) && cur) { grid = !grid; wantsDirty = true; } if (K(ImGuiKey_F1)) { wUpdate = true; if (updater.state == Updater::Idle) updater.check(wake); } if (K(ImGuiKey_T) && host.fullscreen) { cfg.fsStrip = !cfg.fsStrip; saveCfg(); } if (K(ImGuiKey_I)) setIn(); if (K(ImGuiKey_O)) setOut(); if (K(ImGuiKey_Backspace)) { resetRange(); loop = false; } if (K(ImGuiKey_A)) showAlpha = !showAlpha; if (K(ImGuiKey_M)) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
     if (K(ImGuiKey_F) || K(ImGuiKey_Enter)) host.setFullscreen(!host.fullscreen); if (K(ImGuiKey_Escape)) { if (host.fullscreen) host.setFullscreen(false); else if (grid) grid = false; else zoom = 1, pan = {}; } if (K(ImGuiKey_Tab)) { cfg.osd = !cfg.osd; saveCfg(); } if (K(ImGuiKey_Delete) && sel >= 0 && sel < (int)lists[tab].size()) removeItem(tab, sel);
 }
 static string missingText() { if (!cur || cur->video) return ""; vector<int> v = cur->miss; for (auto& f : cur->fr) if (f.bad) v.push_back(f.num); return rangeText(v); }
-static void closeMedia() { setPlaying(false); video.reset(); audio.stop(); cur = nullptr; tl.clear(); k = 0; shownKey = 0; shownW = shownH = 0; zoom = 1; pan = {}; loop = false; resetRange(); grid = false; wNotice = false; wantsDirty = true; redraw = 3; }
+static void closeMedia() { if (cur) { lastUid = cur->uid; sel = -1; } setPlaying(false); video.reset(); audio.stop(); cur = nullptr; tl.clear(); k = 0; shownKey = 0; shownW = shownH = 0; zoom = 1; pan = {}; loop = false; resetRange(); grid = false; wNotice = false; loader.clear(); for (auto& t : thumbTex) t.second.free(); thumbTex.clear(); frameTex.free(); uvTex.free(); frameTex = uvTex = {}; wantsDirty = true; redraw = 3; }
 static void openFiles(bool folder) { auto v = pick(folder); if (!v.empty()) appOpen(v); }
 static void fitWindow(float f) { // 영상이 f배로 보이도록 창 크기 맞춤
     if (!shownW || host.fullscreen) return; if (IsZoomed(host.hwnd)) ShowWindow(host.hwnd, SW_RESTORE); MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(host.hwnd, MONITOR_DEFAULTTONEAREST), &mi); int mw = mi.rcWork.right - mi.rcWork.left, mh = mi.rcWork.bottom - mi.rcWork.top, W = min<int>(mw, int(shownW * f + (cfg.side ? px(320) : 0))), H = min<int>(mh, int(shownH * f + px(148))); RECT r; GetWindowRect(host.hwnd, &r);
@@ -761,7 +771,7 @@ static void contextMenu() {
     HWND fg = GetForegroundWindow(); bool away = fg && fg != host.hwnd && GetWindow(fg, GW_OWNER) == host.hwnd;
     if (ImGui::BeginPopup("ctx")) { if (away) ImGui::CloseCurrentPopup();
         auto M = [](const char* l, const char* key = nullptr, bool on = false, bool en = true) { return ImGui::MenuItem(l, key, on, en); }; bool has = cur && cur->count(), seq = has && !cur->video; static int later = 0;
-        if (M("파일 열기...", "F3")) later = 1; if (M("폴더 열기...", "F2")) later = 2; if (M("파일 위치 열기", nullptr, false, has)) revealCurrent(); if (M("닫기", "F4", false, has)) closeMedia();
+        if (M("파일 열기...", "F3")) later = 1; if (M("폴더 열기...", "F2")) later = 2; if (M("파일 위치 열기", nullptr, false, has)) revealCurrent(); if (M("멈춤 (영상 닫기)", "S, F4", false, has)) closeMedia();
         ImGui::Separator();
         if (ImGui::BeginMenu("재생")) {
             if (M(playing ? "일시정지" : "재생", "Space", false, has)) setPlaying(!playing); if (M("처음으로", "Home", false, has)) { setPlaying(false); goPos(0); } if (M("끝으로", "End", false, has)) { setPlaying(false); goPos(total() - 1); }
@@ -810,7 +820,9 @@ void appInit(bool st, const wstring& dirPath) {
     struct { int i; ImU32 c; } cs[]{{ImGuiCol_WindowBg, PN}, {ImGuiCol_PopupBg, P2}, {ImGuiCol_ChildBg, 0}, {ImGuiCol_Border, LN}, {ImGuiCol_TitleBg, PN}, {ImGuiCol_TitleBgActive, P2}, {ImGuiCol_FrameBg, BG}, {ImGuiCol_FrameBgHovered, HV}, {ImGuiCol_FrameBgActive, HV}, {ImGuiCol_Button, P2}, {ImGuiCol_ButtonHovered, HV}, {ImGuiCol_ButtonActive, LN}, {ImGuiCol_Header, SELC}, {ImGuiCol_HeaderHovered, HV}, {ImGuiCol_HeaderActive, LN}, {ImGuiCol_CheckMark, AC}, {ImGuiCol_SliderGrab, AC}, {ImGuiCol_SliderGrabActive, AC}, {ImGuiCol_Separator, LN}, {ImGuiCol_TableHeaderBg, P2}, {ImGuiCol_TableBorderLight, LN}, {ImGuiCol_ScrollbarBg, 0}, {ImGuiCol_ScrollbarGrab, LN}, {ImGuiCol_TextSelectedBg, C(90, 106, 26)}, {ImGuiCol_ModalWindowDimBg, 0}};
     for (auto& c : cs) s.Colors[c.i] = V4(c.c);
     loadResTex(iconTex, 111); loadResTex(logoTex, 112); D3D11_SAMPLER_DESC sd{}; sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX; host.dev->CreateSamplerState(&sd, &smooth); D3D11_BLEND_DESC bd{}; bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE; host.dev->CreateBlendState(&bd, &opaque);
+    const char* hl = "struct P{float4 p:SV_POSITION;float4 c:COLOR0;float2 uv:TEXCOORD0;};sampler s:register(s0);Texture2D ty:register(t0);Texture2D tc:register(t1);cbuffer B:register(b0){float4 a,b;};float4 main(P i):SV_Target{float y=(ty.Sample(s,i.uv).r-a.x)*a.y;float2 c=(tc.Sample(s,i.uv).rg-128.0/255.0)*a.z;return float4(saturate(float3(y+b.x*c.y,y-b.y*c.x-b.z*c.y,y+b.w*c.x)),1);}";
+    ID3DBlob* bl = nullptr; if (SUCCEEDED(D3DCompile(hl, strlen(hl), nullptr, nullptr, nullptr, "main", "ps_4_0", 0, 0, &bl, nullptr))) { host.dev->CreatePixelShader(bl->GetBufferPointer(), bl->GetBufferSize(), nullptr, &yuvPs); bl->Release(); D3D11_BUFFER_DESC cb{sizeof(YuvCb), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER}; host.dev->CreateBuffer(&cb, nullptr, &yuvCb); } else logLine(LogError, "동영상 셰이더를 만들지 못함");
     loader.start(4, wake); if (logLastCrashed()) toast("지난번에 정상적으로 닫히지 않았습니다. 설정 > 로그에서 확인하세요.", 6);
     if (!st && !cfg.assoc) { cfg.assoc = true; saveCfg(); bool any = false; for (auto& t : assocList()) any |= t.on; if (!any) assocAll(); for (auto& t : assocList()) if (!t.linked) wAssoc = true; } // 처음 한 번 자동 연결
 }
-void appShutdown() { saveCfg(); playing = false; audio.stop(); scan.cancel(); video.reset(); loader.stop(); if (watchJob.valid()) watchJob.wait(); for (auto& t : thumbTex) t.second.free(); frameTex.free(); iconTex.free(); logoTex.free(); if (smooth) smooth->Release(); if (opaque) opaque->Release(); }
+void appShutdown() { saveCfg(); playing = false; audio.stop(); scan.cancel(); video.reset(); loader.stop(); if (watchJob.valid()) watchJob.wait(); for (auto& t : thumbTex) t.second.free(); frameTex.free(); uvTex.free(); if (yuvPs) yuvPs->Release(); if (yuvCb) yuvCb->Release(); iconTex.free(); logoTex.free(); if (smooth) smooth->Release(); if (opaque) opaque->Release(); }

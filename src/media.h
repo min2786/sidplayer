@@ -23,7 +23,7 @@ std::string u8(const std::wstring&);
 std::wstring wide(const std::string&);
 double nowSec();
 
-struct Image { int w = 0, h = 0, fw = 0, fh = 0; bool half = false, alpha = false; std::vector<uint8_t> px; };  // BGRA
+struct Image { int w = 0, h = 0, fw = 0, fh = 0; bool half = false, alpha = false; bool yuv = false, full = false, bt709 = true; std::vector<uint8_t> px; };  // BGRA, 또는 yuv면 NV12(밝기 w×h 다음에 색 w/2×h/2)
 using ImageP = std::shared_ptr<Image>;
 
 constexpr int SIGW = 96, SIGH = 54, THUMBW = 192;
@@ -38,6 +38,7 @@ public:
     // 성공하면 nullptr, 실패하면 이유(한글)
     const char* decode(const std::wstring& path, bool strict, AVFrame*& out);
     ImageP toImage(const AVFrame* f, bool half);
+    ImageP toYuv(const AVFrame* f);   // 동영상용: 색 변환 없이 그대로(메모리 절반 이하). 안 되는 형식이면 nullptr
     ImageP scaled(const Image& im, int w, int h);
     Sig gray(const Image& im, int w, int h);
 private:
@@ -65,6 +66,7 @@ public:
     void insert(uint64_t key, ImageP im, Sig sig, ImageP thumb);
     void invalidate(uint64_t key);
     void dropItem(uint32_t uid);
+    void clear();
     std::vector<LoadResult> drain();
     size_t bytes() { return total_; }
     size_t count();
@@ -104,12 +106,13 @@ private:
 struct VideoInfo { bool ok = false; int w = 0, h = 0, frames = 0; double fps = 0, dur = 0; bool audio = false; };
 VideoInfo probeVideo(const std::wstring& path);
 
+extern void* videoDevice;  // 화면에 쓰는 Direct3D 장치를 동영상 디코딩에도 같이 씀
 class Video {
 public:
     Video(const std::wstring& path, uint32_t uid, const VideoInfo& info, Loader& l, bool hw, std::function<void()> wake);
     ~Video();
     void target(int idx, bool playing, int dir, int ahead);
-    std::atomic<int> frames; std::atomic<bool> failed{false}; std::atomic<bool> hwUsed{false};
+    std::atomic<int> frames; std::atomic<bool> failed{false}; std::atomic<bool> hwUsed{false}, sigs{false};
     const uint32_t uid;
 private:
     void run(); bool open(bool hw); void close(); bool seek(int idx);
