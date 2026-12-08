@@ -26,14 +26,14 @@ using namespace std;
 // ================================================================ 설정
 struct Settings {
     float fps = 30; bool halfPlay = true, preciseSim = false, autoSim = true, live = true, eco = true, hw = true, stopOnError = false, chain = true;
-    int memGB = 1, mode = 0; float threshold = 80, volume = 70; bool osd = true, assoc = false, fsStrip = false, side = true;
+    int memGB = 1, mode = 0; float threshold = 80, volume = 70; bool osd = true, assoc = false, side = true; int strip = 1; /* 프레임 보기 0 끄기 1 켜기 2 항상(전체 화면에서도) */
 } cfg;
 static wstring cfgPath() {
     wchar_t p[MAX_PATH]; SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, p); wstring d = wstring(p) + L"\\SID Player"; CreateDirectoryW(d.c_str(), nullptr); return d + L"\\settings.txt";
 }
 template <class F> static void eachSetting(F f) {
     f("fps", cfg.fps); f("half", cfg.halfPlay); f("precise", cfg.preciseSim); f("autosim", cfg.autoSim); f("live", cfg.live); f("eco", cfg.eco); f("hw", cfg.hw);
-    f("stop", cfg.stopOnError); f("chain", cfg.chain); f("mem", cfg.memGB); f("mode", cfg.mode); f("threshold", cfg.threshold); f("volume", cfg.volume); f("osd", cfg.osd); f("assoc", cfg.assoc); f("fsstrip", cfg.fsStrip); f("side", cfg.side);
+    f("stop", cfg.stopOnError); f("chain", cfg.chain); f("mem", cfg.memGB); f("mode", cfg.mode); f("threshold", cfg.threshold); f("volume", cfg.volume); f("osd", cfg.osd); f("assoc", cfg.assoc); f("strip", cfg.strip); f("side", cfg.side);
 }
 static bool noSave = false;
 static void saveCfg() {
@@ -45,7 +45,7 @@ static void loadCfg() {
         char k[32]; double d; while (fscanf(f, " %31[^=]=%lf", k, &d) == 2) eachSetting([&](const char* n, auto& v) { if (!strcmp(n, k)) v = static_cast<remove_reference_t<decltype(v)>>(d); });
         fclose(f);
     }
-    cfg.fps = clamp(cfg.fps, 1.f, 240.f); cfg.memGB = clamp(cfg.memGB, 1, 16); cfg.mode = clamp(cfg.mode, 0, 2); cfg.threshold = clamp(cfg.threshold, 40.f, 99.f); cfg.volume = clamp(cfg.volume, 0.f, 100.f);
+    cfg.fps = clamp(cfg.fps, 1.f, 240.f); cfg.memGB = clamp(cfg.memGB, 1, 16); cfg.mode = clamp(cfg.mode, 0, 2); cfg.threshold = clamp(cfg.threshold, 40.f, 99.f); cfg.volume = clamp(cfg.volume, 0.f, 100.f); cfg.strip = clamp(cfg.strip, 0, 2);
 }
 
 // ================================================================ 상태
@@ -346,7 +346,7 @@ static void runTest() {
     case 13: wSim = false; showAlpha = true; { Item* a = nullptr; for (auto i : tl) if (i->name.find("alpha") != string::npos) a = i; if (a) go(a, 5); } next(1.5); break;
     case 14: tlog(fmt("alpha=%d", shownAlpha)); shot(L"06-alpha"); next(1); break;
     case 15: showAlpha = false; grid = true; next(3); break;
-    case 16: host.setFullscreen(true); grid = false; cfg.fsStrip = true; loop = true; ra = 30; rb = 34; goPos(32); shot(L"07-fullscreen"); next(1); break;
+    case 16: host.setFullscreen(true); grid = false; cfg.strip = 2; loop = true; ra = 30; rb = 34; goPos(32); shot(L"07-fullscreen"); next(1); break;
     case 17: host.setFullscreen(false); grid = false; loop = true; ra = 10; rb = 20; goPos(12); setPlaying(true); next(2); break;
     case 18: tlog(fmt("range_ok=%d", globalPos() >= 10 && globalPos() <= 20)); setPlaying(false); loop = false; resetRange(); { FILETIME c, e, kk, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &kk, &u); testCpu = ((uint64_t(kk.dwHighDateTime) << 32 | kk.dwLowDateTime) + (uint64_t(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 1e7; vector<wstring> v{testDir + L"\\media\\video.mp4"}; tab = 0; appOpen(v); } next(3); break;
     case 19: tlog(fmt("video_mem=%d cpu_total=%.2f", (int)memMB(), [] { FILETIME c, e, k, u; GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u); return ((uint64_t(k.dwHighDateTime) << 32 | k.dwLowDateTime) + (uint64_t(u.dwHighDateTime) << 32 | u.dwLowDateTime)) / 1e7; }() - testCpu)); tlog(fmt("av_diff=%.3f", audio.clock() >= 0 ? k / cur->fps - audio.clock() : 0.0)); tlog(fmt("video playing=%d pos=%d frames=%d shown=%d audio=%.2f hw=%d", playing, k, cur ? cur->count() : 0, cur && shownKey == cur->key(k), audio.clock(), video ? (int)video->hwUsed : 0)); shot(L"08-video"); next(1); break;
@@ -577,6 +577,15 @@ static void togglePlay() { // 멈춘 뒤 다시 누르면 마지막에 보던 �
     if (cur) { setPlaying(!playing); return; } int li = tab, idx = sel >= 0 ? sel : 0; if (sel < 0) for (int l = 0; l < 2; l++) for (int i = 0; i < (int)lists[l].size(); i++) if (lists[l][i]->uid == lastUid) { li = l; idx = i; }
     if (idx < (int)lists[li].size()) activate(li, idx, true); else playLast();
 }
+static void cycleStrip() { cfg.strip = (cfg.strip + 1) % 3; const char* n[]{"프레임 보기 끔", "프레임 보기 켬", "프레임 항상 보기 (전체 화면 포함)"}; toast(n[cfg.strip], 1.5); wantsDirty = true; saveCfg(); redraw = 3; }
+// 프레임 보기 단추: 꺼짐(회색 테두리) → 켜짐(라임 테두리) → 항상(라임으로 채움 + 전체 화면 모서리)
+static void stripBtn(ImVec2 p, float B) {
+    auto d = ImGui::GetWindowDrawList(); ImGui::SetCursorScreenPos(p); bool hit = ImGui::InvisibleButton("strip", {B, B}), h = ImGui::IsItemHovered(); if (h) { d->AddRectFilled(p, {p.x + B, p.y + B}, HV, px(4)); const char* n[]{"프레임 보기: 꺼짐", "프레임 보기: 켜짐", "프레임 보기: 항상 켜짐 (전체 화면 포함)"}; ImGui::SetTooltip("%s\n누를 때마다 켜짐 → 항상 켜짐 → 꺼짐 (T)", n[cfg.strip]); }
+    ImU32 c = cfg.strip ? AC : C(150, 150, 150); ImVec2 m{floorf(p.x + B / 2), floorf(p.y + B / 2)}; float w = px(4), g = px(2), hh = px(cfg.strip == 2 ? 3 : 4); for (int i = -1; i <= 1; i++) { float x = m.x + i * (w + g) - floorf(w / 2); if (cfg.strip == 2 || (cfg.strip == 1 && i == 0)) d->AddRectFilled({x, m.y - hh}, {x + w, m.y + hh}, c); else d->AddRect({x, m.y - hh}, {x + w, m.y + hh}, c); }
+    if (cfg.strip == 0) d->AddLine({m.x - px(8), m.y + px(7)}, {m.x + px(8), m.y - px(7)}, c, px(1.5f));
+    if (cfg.strip == 2) for (int sx : {-1, 1}) for (int sy : {-1, 1}) { ImVec2 k{m.x + sx * px(10), m.y + sy * px(8)}; d->AddLine(k, {k.x - sx * px(4), k.y}, c, px(1.5f)); d->AddLine(k, {k.x, k.y - sy * px(4)}, c, px(1.5f)); }
+    if (hit) cycleStrip();
+}
 static void drawControls(ImVec2 a, ImVec2 b) {
     auto d = ImGui::GetWindowDrawList(); d->AddRectFilled(a, b, PN); float y = a.y + px(2), x = a.x + px(8), B = px(28); auto ib = [&](const char* id, int ic, ImU32 c, const char* tip, float sz = 17) { bool r = iconBtn(id, ic, {x, y}, {B, B}, c, tip, sz); x += B + px(2); return r; };
     if (iconBtn("play", playing ? IC_PAUSE : IC_PLAY, {x, y}, {px(40), B}, ON, "재생 / 일시정지 (스페이스바)", 17, AC)) togglePlay(); x += px(44);
@@ -585,12 +594,13 @@ static void drawControls(ImVec2 a, ImVec2 b) {
     if (ib("loop", IC_LOOP, loop ? AC : TX, "반복 재생. I·O 키로 구간을 정하면 그 구간만 반복")) { loop = !loop; }
     if (textBtn("in", "I", {x, y + px(2)}, {px(24), px(24)}, P2, YE, "구간 시작 (I)")) setIn(); x += px(26); if (textBtn("out", "O", {x, y + px(2)}, {px(24), px(24)}, P2, YE, "구간 끝 (O) · 구간 지우기 (Backspace)")) setOut(); x += px(34);
     string f = frameLabel(); if (field("##f", f, {x, y + px(2)}, px(66), "프레임 번호를 넣고 Enter")) jumpFrame(atoi(f.c_str())); x += px(70); string last = fmt("/ %05d", lastLabel()); T(d, FN, 15, {x, y + px(6)}, DM, last); x += TS(FN, 15, last).x + px(10);
-    string t = cur ? tc(timeAt(globalPos()), cur->fps) : "00:00:00:00"; if (field("##t", t, {x, y + px(2)}, px(100), "시:분:초:프레임을 넣고 Enter")) jumpTime(t.c_str()); float left = x + px(106);
+    string t = cur ? tc(timeAt(globalPos()), cur->fps) : "00:00:00:00"; bool room = x + px(106) < b.x - px(350); if (room && field("##t", t, {x, y + px(2)}, px(100), "시:분:초:프레임을 넣고 Enter")) jumpTime(t.c_str()); float left = room ? x + px(106) : x;
     // 오른쪽
     x = b.x - px(8) - B; if (iconBtn("full", IC_FULL, {x, y}, {B, B}, TX, "전체 화면 (휠 버튼, F, 더블클릭)")) host.setFullscreen(!host.fullscreen);
     x -= px(64); { ImVec2 p{x, y + B / 2 - px(2)}; ImGui::SetCursorScreenPos({x, y}); ImGui::InvisibleButton("vol", {px(56), B}); if (ImGui::IsItemActive()) { cfg.volume = clamp((ImGui::GetIO().MousePos.x - x) / px(56) * 100, 0.f, 100.f); muted = false; audio.volume = cfg.volume / 100; } if (ImGui::IsItemHovered()) { ImGui::SetTooltip("음량 %d (↑↓)", (int)cfg.volume); if (float w = ImGui::GetIO().MouseWheel) { cfg.volume = clamp(cfg.volume + w * 5, 0.f, 100.f); audio.volume = cfg.volume / 100; } } d->AddRectFilled(p, {p.x + px(56), p.y + px(4)}, LN); d->AddRectFilled(p, {p.x + px(56) * cfg.volume / 100, p.y + px(4)}, muted ? DM : AC); }
     x -= B + px(4); if (iconBtn("mute", muted ? IC_SPEAKER0 : IC_VOL, {x, y}, {B, B}, TX, "음소거 (M)")) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
     auto zc = [&](float z) { auto v = ImGui::GetMainViewport(); ImVec2 c{v->Pos.x, v->Pos.y}; zoomBy(z, c, c); }; x -= B; if (iconBtn("zin", IC_ZIN, {x, y}, {B, B}, TX, "확대 (Ctrl+휠, Ctrl+휠 버튼 끌기)")) zc(1.25f); x -= B; if (iconBtn("zout", IC_ZOUT, {x, y}, {B, B}, TX, "축소 (Ctrl+휠)")) zc(0.8f);
+    x -= B; stripBtn({x, y}, B);
     x -= B; if (iconBtn("alpha", IC_ALPHA, {x, y}, {B, B}, showAlpha ? AC : TX, "투명한 곳을 체크무늬로 보기 (A)", 15)) { showAlpha = !showAlpha; if (showAlpha && cur && !shownAlpha) toast("이 이미지에는 투명한 곳이 없습니다."); }
     bool narrow = x - px(168) < left; float sw = px(narrow ? 28 : 96), iw = px(narrow ? 28 : 58); // 창이 좁으면 아이콘만
     x -= sw + px(6); if (textBtn("simb", narrow ? "" : "유사성 검사", {x, y + px(1)}, {sw, px(26)}, P2, TX, "유사성 검사: 앞뒤 프레임 비교", IC_WAVE, AC, 13)) wSim = !wSim;
@@ -754,7 +764,7 @@ static void winSettings() {
     ImGui::Separator(); head("재생"); { static const float F[]{23.976f, 24, 25, 29.97f, 30, 50, 59.94f, 60}; row("시퀀스 속도", 130); if (ImGui::BeginCombo("##fps", fmt("%g fps", cfg.fps).c_str())) { for (float f : F) if (ImGui::Selectable(fmt("%g fps", f).c_str(), f == cfg.fps)) { cfg.fps = f; for (auto& l : lists) for (auto& i : l) if (!i->video) i->fps = f; syncPlay(); ch = true; } ImGui::EndCombo(); } }
     row("재생 중 해상도", 130); int hp = !cfg.halfPlay; if (ImGui::Combo("##half", &hp, "절반 (빠름)\0원본\0")) { cfg.halfPlay = !hp; wantsDirty = true; ch = true; } if (ImGui::IsItemHovered()) ImGui::SetTooltip("이미지 시퀀스에만 적용됩니다.\n멈추면 언제나 원본으로 보여 줍니다.");
     row("유사성 검사", 130); int pm = cfg.preciseSim; if (ImGui::Combo("##pm", &pm, "축소본 (빠름)\0원본 (정밀)\0")) { cfg.preciseSim = pm; ch = true; } if (ImGui::IsItemHovered()) ImGui::SetTooltip("원본은 작은 점 같은 오류도 찾지만 느립니다.\n전체 분석에 적용됩니다.");
-    if (ImGui::Checkbox("전체 화면에서도 프레임 보기", &cfg.fsStrip)) { ch = true; redraw = 3; } if (ImGui::IsItemHovered()) ImGui::SetTooltip("전체 화면 아래쪽에 프레임 썸네일을 보여 줍니다. (T)");
+    row("프레임 보기", 130); if (ImGui::Combo("##strip", &cfg.strip, "끄기\0켜기\0항상 켜기\0")) { ch = true; redraw = 3; wantsDirty = true; } if (ImGui::IsItemHovered()) ImGui::SetTooltip("항상 켜기: 전체 화면에서도 보입니다. (T)");
     ImGui::Separator(); head("성능"); row("메모리 한도", 130); { static const int G[]{1, 2, 4, 8}; if (ImGui::BeginCombo("##mem", fmt("%d GB", cfg.memGB).c_str())) { for (int g : G) if (ImGui::Selectable(fmt("%d GB", g).c_str(), g == cfg.memGB)) { cfg.memGB = g; wantsDirty = true; ch = true; } ImGui::EndCombo(); } }
     ch |= ImGui::Checkbox("렌더 중 새 프레임 자동 추가", &cfg.live); ch |= ImGui::Checkbox("3ds Max·AE 렌더 중에는 절전", &cfg.eco); if (ImGui::Checkbox("동영상 그래픽카드 가속", &cfg.hw)) { ch = true; video.reset(); wantsDirty = true; }
     if (ch) saveCfg(); ImGui::PushFont(FR, 13); colored(DM, fmt("SID Player v%s · 프레임 메모리 %d MB", APP_VERSION, int(loader.bytes() >> 20))); ImGui::PopFont();
@@ -767,7 +777,7 @@ static void keys() {
     auto& io = ImGui::GetIO(); if (io.WantTextInput) return; auto K = [](ImGuiKey k, bool rep = false) { return ImGui::IsKeyPressed(k, rep); };
     if (K(ImGuiKey_Space)) togglePlay(); if (K(ImGuiKey_S) && cur) closeMedia(); int m = io.KeyShift ? 10 : 1; if (K(ImGuiKey_RightArrow, true)) step(m); if (K(ImGuiKey_LeftArrow, true)) step(-m); if (K(ImGuiKey_Home)) { setPlaying(false); goPos(0); } if (K(ImGuiKey_End)) { setPlaying(false); goPos(total() - 1); }
     for (int s : {1, -1}) if (K(s > 0 ? ImGuiKey_UpArrow : ImGuiKey_DownArrow, true)) { cfg.volume = clamp(cfg.volume + s * 5, 0.f, 100.f); muted = false; audio.volume = cfg.volume / 100; toast(fmt("음량 %d", (int)cfg.volume), 1); }
-    if (K(ImGuiKey_F12)) wLog = !wLog; if (K(ImGuiKey_F3)) menuLater = 1; if (K(ImGuiKey_F2)) menuLater = 2; if (K(ImGuiKey_F4) && !io.KeyAlt && cur) closeMedia(); if (K(ImGuiKey_F5)) wSettings = !wSettings; if (K(ImGuiKey_F6)) { cfg.side = !cfg.side; saveCfg(); } if (K(ImGuiKey_F8) && cur) { grid = !grid; wantsDirty = true; } if (K(ImGuiKey_F1)) { wUpdate = true; if (updater.state == Updater::Idle) updater.check(wake); } if (K(ImGuiKey_T) && host.fullscreen) { cfg.fsStrip = !cfg.fsStrip; saveCfg(); } if (K(ImGuiKey_I)) setIn(); if (K(ImGuiKey_O)) setOut(); if (K(ImGuiKey_Backspace)) { resetRange(); loop = false; } if (K(ImGuiKey_A)) showAlpha = !showAlpha; if (K(ImGuiKey_M)) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
+    if (K(ImGuiKey_F12)) wLog = !wLog; if (K(ImGuiKey_F3)) menuLater = 1; if (K(ImGuiKey_F2)) menuLater = 2; if (K(ImGuiKey_F4) && !io.KeyAlt && cur) closeMedia(); if (K(ImGuiKey_F5)) wSettings = !wSettings; if (K(ImGuiKey_F6)) { cfg.side = !cfg.side; saveCfg(); } if (K(ImGuiKey_F8) && cur) { grid = !grid; wantsDirty = true; } if (K(ImGuiKey_F1)) { wUpdate = true; if (updater.state == Updater::Idle) updater.check(wake); } if (K(ImGuiKey_T)) cycleStrip(); if (K(ImGuiKey_I)) setIn(); if (K(ImGuiKey_O)) setOut(); if (K(ImGuiKey_Backspace)) { resetRange(); loop = false; } if (K(ImGuiKey_A)) showAlpha = !showAlpha; if (K(ImGuiKey_M)) { muted = !muted; audio.volume = muted ? 0 : cfg.volume / 100; }
     if (K(ImGuiKey_F) || K(ImGuiKey_Enter)) host.setFullscreen(!host.fullscreen); if (K(ImGuiKey_Escape)) { if (host.fullscreen) host.setFullscreen(false); else if (grid) grid = false; else zoom = 1, pan = {}; } if (K(ImGuiKey_Tab)) { cfg.osd = !cfg.osd; saveCfg(); } if (K(ImGuiKey_Delete) && sel >= 0 && sel < (int)lists[tab].size()) removeItem(tab, sel);
 }
 static string missingText() { if (!cur || cur->video) return ""; vector<int> v = cur->miss; for (auto& f : cur->fr) if (f.bad) v.push_back(f.num); return rangeText(v); }
@@ -800,7 +810,7 @@ static void contextMenu() {
         ImGui::Separator(); auto v = ImGui::GetMainViewport()->Pos;
         if (ImGui::BeginMenu("확대·축소")) { if (M("확대", "Ctrl+휠 위", false, has)) zoomBy(1.25f, v, v); if (M("축소", "Ctrl+휠 아래", false, has)) zoomBy(.8f, v, v); if (M("화면에 맞춤", "Esc", false, has)) { zoom = 1; pan = {}; } ImGui::EndMenu(); }
         if (ImGui::BeginMenu("화면 크기", has && !host.fullscreen)) { for (int p : {50, 75, 100, 150}) if (M(fmt("원본의 %d%%", p).c_str())) fitWindow(p / 100.f); ImGui::EndMenu(); }
-        if (M("전체 화면", "Enter", host.fullscreen)) later = 3; if (M("전체 화면 프레임", "T", cfg.fsStrip)) { cfg.fsStrip = !cfg.fsStrip; saveCfg(); }
+        if (M("전체 화면", "Enter", host.fullscreen)) later = 3; if (ImGui::BeginMenu("프레임 보기")) { const char* sn[]{"끄기", "켜기", "항상 켜기 (전체 화면 포함)"}; for (int i = 0; i < 3; i++) if (M(sn[i], i == 0 ? "T" : nullptr, cfg.strip == i)) { cfg.strip = i; wantsDirty = true; saveCfg(); } ImGui::EndMenu(); }
         ImGui::Separator(); if (M("옵션...", "F5", wSettings)) wSettings = !wSettings; if (M("재생목록", "F6", cfg.side)) { cfg.side = !cfg.side; saveCfg(); } if (M("영상파일 연결...")) wAssoc = true; if (M("로그...", "F12", wLog)) wLog = !wLog; if (M("업데이트...", "F1", wUpdate)) { wUpdate = true; if (updater.state == Updater::Idle) updater.check(wake); }
         ImGui::Separator(); if (M("종료", "Alt+F4")) PostMessageW(host.hwnd, WM_CLOSE, 0, 0);
         ImGui::EndPopup(); if (later) { menuLater = later; later = 0; }
@@ -812,9 +822,9 @@ void appDraw() {
     ImGui::Begin("##main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse); if (cur && cur->count()) k = clamp(k, 0, cur->count() - 1);
     ImVec2 a = v->Pos, b{a.x + v->Size.x, a.y + v->Size.y}; videoHot = false; keys(); if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { if (ImGui::GetIO().KeyCtrl) midZoom = true; else host.setFullscreen(!host.fullscreen); } ImGui::PopStyleVar(1); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {px(8), px(6)});
     if (host.fullscreen) {
-        auto m = ImGui::GetIO().MousePos; static double seen = 0; bool bar = m.y > b.y - px(80) && m.y < b.y + 2; if (bar) seen = nowSec(); bar = bar || nowSec() - seen < 0.6; float bh = bar ? px(52) : 0, sh = cfg.fsStrip && cur ? px(64) : 0; drawVideo(a, {b.x, b.y - bh - sh}); if (sh) drawStrip({a.x, b.y - bh - sh}, {b.x, b.y - bh}); if (bar) { ImVec2 s{a.x, b.y - bh}; ImGui::GetWindowDrawList()->AddRectFilled(s, b, PN); drawSeek(s, {b.x, s.y + px(14)}); drawControls({a.x, s.y + px(14)}, b); redraw = max(redraw, nowSec() - seen < 0.7 ? 1 : 0); }
+        auto m = ImGui::GetIO().MousePos; static double seen = 0; bool bar = m.y > b.y - px(80) && m.y < b.y + 2; if (bar) seen = nowSec(); bar = bar || nowSec() - seen < 0.6; float bh = bar ? px(52) : 0, sh = cfg.strip == 2 && cur ? px(64) : 0; drawVideo(a, {b.x, b.y - bh - sh}); if (sh) drawStrip({a.x, b.y - bh - sh}, {b.x, b.y - bh}); if (bar) { ImVec2 s{a.x, b.y - bh}; ImGui::GetWindowDrawList()->AddRectFilled(s, b, PN); drawSeek(s, {b.x, s.y + px(14)}); drawControls({a.x, s.y + px(14)}, b); redraw = max(redraw, nowSec() - seen < 0.7 ? 1 : 0); }
     } else {
-        float th = px(32), sw = cfg.side ? px(320) : 0, x = b.x - sw, cy = b.y - px(38), sy = cy - px(14), ty = cur ? sy - px(64) : sy; drawTitle(a, {b.x, a.y + th}); if (grid && cur) drawGrid({a.x, a.y + th}, {x, ty}); else drawVideo({a.x, a.y + th}, {x, ty}); if (cur) drawStrip({a.x, ty}, {x, sy}); ImGui::GetWindowDrawList()->AddRectFilled({a.x, sy}, {x, cy}, PN); drawSeek({a.x, sy}, {x, cy}); drawControls({a.x, cy}, {x, b.y}); if (cfg.side) drawSide({x, a.y + th}, b);
+        float th = px(32), sw = cfg.side ? px(320) : 0, x = b.x - sw, cy = b.y - px(38), sy = cy - px(14), ty = cur && cfg.strip ? sy - px(64) : sy; drawTitle(a, {b.x, a.y + th}); if (grid && cur) drawGrid({a.x, a.y + th}, {x, ty}); else drawVideo({a.x, a.y + th}, {x, ty}); if (cur && cfg.strip) drawStrip({a.x, ty}, {x, sy}); ImGui::GetWindowDrawList()->AddRectFilled({a.x, sy}, {x, cy}, PN); drawSeek({a.x, sy}, {x, cy}); drawControls({a.x, cy}, {x, b.y}); if (cfg.side) drawSide({x, a.y + th}, b);
     }
     contextMenu(); if (menuLater) { int m = menuLater; menuLater = 0; if (m == 3) host.setFullscreen(!host.fullscreen); else openFiles(m == 2); }
     if (!host.fullscreen && !IsZoomed(host.hwnd)) { float t = px(2); auto d = ImGui::GetWindowDrawList(); ImU32 c = C(84, 84, 84); d->AddRectFilled(a, {b.x, a.y + t}, c); d->AddRectFilled({a.x, b.y - t}, b, c); d->AddRectFilled(a, {a.x + t, b.y}, c); d->AddRectFilled({b.x - t, a.y}, b, c); }
