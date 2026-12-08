@@ -588,8 +588,7 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
     if (ImGui::IsItemActive() && zoom > 1) { pan.x += io.MouseDelta.x; pan.y += io.MouseDelta.y; }
     if (multiOn) { drawCells(a, b); drawToast(a, b); return; }
     if (!cur) {
-        photo(d, ref(logoGray), {c.x - px(44), c.y - px(100)}, {c.x + px(44), c.y - px(12)}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 130)); Tc(d, FB, 18, {a.x, c.y}, {b.x, c.y + px(30)}, TX, "폴더나 동영상을 여기에 끌어다 놓으세요"); Tc(d, FR, 14, {a.x, c.y + px(28)}, {b.x, c.y + px(52)}, DM, "여러 개를 한 화면에서 보려면 동시재생목록에 놓으세요");
-        ImVec2 bs{px(120), px(32)}; if (textBtn("e1", "폴더 열기", {c.x - bs.x - px(4), c.y + px(66)}, bs, AC, ON)) { auto v = pick(true); if (!v.empty()) appOpen(v); } if (textBtn("e2", "파일 열기", {c.x + px(4), c.y + px(66)}, bs, P2, TX)) { auto v = pick(false); if (!v.empty()) appOpen(v); }
+        photo(d, ref(logoGray), {c.x - px(44), c.y - px(44)}, {c.x + px(44), c.y + px(44)}, {0, 0}, {1, 1}, IM_COL32(255, 255, 255, 130)); // 글씨 없이 로고만
         return;
     }
     if (frameTex.v && shownKey && shownW) {
@@ -944,7 +943,7 @@ void appDraw() {
         float th = px(32), sw = cfg.side ? px(320) : 0, x = b.x - sw, cy = b.y - px(52), sy = cy - px(16), ty = cur && cfg.strip ? sy - px(64) : sy; drawTitle(a, {b.x, a.y + th}); if (grid && cur) drawGrid({a.x, a.y + th}, {x, ty}); else drawVideo({a.x, a.y + th}, {x, ty}); if (cur && cfg.strip) drawStrip({a.x, ty}, {x, sy}); ImGui::GetWindowDrawList()->AddRectFilled({a.x, sy}, {x, cy}, PN); drawSeek({a.x, sy}, {x, cy}); drawControls({a.x, cy}, {x, b.y}); if (cfg.side) drawSide({x, a.y + th}, b);
     }
     contextMenu(); if (menuLater) { int m = menuLater; menuLater = 0; if (m == 3) host.setFullscreen(!host.fullscreen); else openFiles(m == 2); }
-    if (!host.fullscreen && !IsZoomed(host.hwnd)) { float t = px(2); auto d = ImGui::GetWindowDrawList(); ImU32 c = C(84, 84, 84); d->AddRectFilled(a, {b.x, a.y + t}, c); d->AddRectFilled({a.x, b.y - t}, b, c); d->AddRectFilled(a, {a.x + t, b.y}, c); d->AddRectFilled({b.x - t, a.y}, b, c); }
+    if (!host.fullscreen && !IsZoomed(host.hwnd)) { float t = px(2); auto d = ImGui::GetWindowDrawList(); ImU32 c = C(0, 0, 0); d->AddRectFilled(a, {b.x, a.y + t}, c); d->AddRectFilled({a.x, b.y - t}, b, c); d->AddRectFilled(a, {a.x + t, b.y}, c); d->AddRectFilled({b.x - t, a.y}, b, c); }
     static bool can = false; if (ImGui::IsMouseClicked(0)) can = !host.fullscreen && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && (videoHot || !ImGui::IsAnyItemHovered()); if (!ImGui::IsMouseDown(0)) can = false;
     if (can && ImGui::IsMouseDragging(0, px(4))) { can = false; host.startDrag = true; }
     ImGui::End(); ImGui::PopStyleVar(4);
