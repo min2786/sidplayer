@@ -9,6 +9,7 @@
 #include <imm.h>
 #include <shellapi.h>
 #include <windowsx.h>
+#include <uxtheme.h>
 #include <dxgi1_3.h>
 #include <d3d10.h>
 using namespace std;
@@ -37,8 +38,11 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_NCCALCSIZE:
         if (w) { if (IsZoomed(h) && !host.fullscreen) { auto& r = ((NCCALCSIZE_PARAMS*)l)->rgrc[0]; UINT d = UINT(96 * host.scale); int fx = GetSystemMetricsForDpi(SM_CXFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d), fy = GetSystemMetricsForDpi(SM_CYFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d); r.left += fx; r.right -= fx; r.top += fy; r.bottom -= fy; } return 0; }
         break;
+    case WM_WINDOWPOSCHANGED: { // 네 모서리를 언제나 직각으로
+        static int sw = 0, sh = 0; RECT r; GetWindowRect(h, &r); int W = r.right - r.left, H = r.bottom - r.top; if ((W != sw || H != sh) && !IsIconic(h)) { sw = W; sh = H; SetWindowRgn(h, CreateRectRgn(0, 0, W, H), TRUE); } break; }
     case WM_NCACTIVATE: return DefWindowProcW(h, m, w, -1);
     case WM_NCPAINT: return 0;
+    case 0x00AE: case 0x00AF: return 0; // 옛 테마가 제목줄을 덧그리지 않게
     case WM_NCHITTEST: {
         if (host.fullscreen) return HTCLIENT; RECT r; GetWindowRect(h, &r); int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l), b = int(6 * host.scale);
         if (!IsZoomed(h)) { bool L = x < r.left + b, R = x >= r.right - b, T = y < r.top + b, B = y >= r.bottom - b; if (T && L) return HTTOPLEFT; if (T && R) return HTTOPRIGHT; if (B && L) return HTBOTTOMLEFT; if (B && R) return HTBOTTOMRIGHT; if (L) return HTLEFT; if (R) return HTRIGHT; if (T) return HTTOP; if (B) return HTBOTTOM; }
@@ -141,7 +145,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     { IDXGIFactory* f; if (SUCCEEDED(swap_->GetParent(IID_PPV_ARGS(&f)))) { f->MakeWindowAssociation(h, DXGI_MWA_NO_ALT_ENTER); f->Release(); } }
     { IDXGIDevice* dd; IDXGIAdapter* ad; DXGI_ADAPTER_DESC ds; if (SUCCEEDED(host.dev->QueryInterface(IID_PPV_ARGS(&dd)))) { if (SUCCEEDED(dd->GetAdapter(&ad))) { if (SUCCEEDED(ad->GetDesc(&ds))) logLine(LogInfo, "그래픽카드: " + u8(ds.Description) + " · 화면 배율 " + to_string(int(host.scale * 100 + .5f)) + "%"); ad->Release(); } dd->Release(); } }
     { ID3D10Multithread* mt; if (SUCCEEDED(host.dev->QueryInterface(IID_PPV_ARGS(&mt)))) { mt->SetMultithreadProtected(TRUE); mt->Release(); videoDevice = host.dev; } }
-    makeRtv(); DWORD square = 1; DwmSetWindowAttribute(h, 33, &square, sizeof square); BOOL dark = TRUE; DwmSetWindowAttribute(h, 20, &dark, sizeof dark); DWORD nc = 1; DwmSetWindowAttribute(h, 2, &nc, sizeof nc); /* 그림자 없음 */ ImmAssociateContext(h, nullptr); DragAcceptFiles(h, TRUE);
+    makeRtv(); DWORD square = 1; DwmSetWindowAttribute(h, 33, &square, sizeof square); BOOL dark = TRUE; DwmSetWindowAttribute(h, 20, &dark, sizeof dark); SetWindowTheme(h, L"", L""); DWORD nc = 1; DwmSetWindowAttribute(h, 2, &nc, sizeof nc); /* 그림자 없음 */ ImmAssociateContext(h, nullptr); DragAcceptFiles(h, TRUE);
     mainCtx = ImGui::CreateContext(); subs.resize(appSubCount); { WNDCLASSEXW sc = wc; sc.style = 0; sc.lpfnWndProc = subProc; sc.lpszClassName = L"SIDPlayerSub"; RegisterClassExW(&sc); }
     auto& io = ImGui::GetIO(); io.IniFilename = nullptr; io.ConfigWindowsMoveFromTitleBarOnly = true; ImGui::StyleColorsDark();
     ImGui_ImplWin32_Init(h); ImGui_ImplDX11_Init(host.dev, host.ctx); appInit(test, dir); auto& st = ImGui::GetStyle(); st.ScaleAllSizes(host.scale); st.FontScaleDpi = host.scale; SetWindowPos(h, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED); ShowWindow(h, test ? SW_SHOWNORMAL : show); UpdateWindow(h);

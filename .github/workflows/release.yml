@@ -58,6 +58,7 @@ jobs:
           if ($p.HasExited) { throw '프로그램이 바로 꺼졌습니다' }
           $p.Refresh(); $c = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 10; $p.Refresh()
           "대기 중: 메모리 {0:N0}MB, CPU {1:N2}%" -f ($p.PrivateMemorySize64/1MB), (($p.TotalProcessorTime.TotalSeconds - $c)/10*100)
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $sb = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $im = New-Object Drawing.Bitmap $sb.Width, $sb.Height; [Drawing.Graphics]::FromImage($im).CopyFromScreen(0, 0, 0, 0, $im.Size); $im.Save("$PWD\st\screen.png", [Drawing.Imaging.ImageFormat]::Png)
           # 창 구석구석에 마우스를 올려 멈추지 않는지 확인
           Add-Type 'using System;using System.Runtime.InteropServices;public class U{[StructLayout(LayoutKind.Sequential)]public struct R{public int L,T,r,B;}[DllImport("user32.dll")]public static extern bool SetCursorPos(int x,int y);[DllImport("user32.dll")]public static extern bool GetWindowRect(IntPtr h,out R r);[DllImport("user32.dll")]public static extern IntPtr SendMessageTimeout(IntPtr h,uint m,IntPtr w,IntPtr l,uint f,uint t,out IntPtr o);[DllImport("user32.dll")]public static extern void mouse_event(uint f,int x,int y,uint d,IntPtr e);}'
           $r0 = New-Object U+R; $null = [U]::GetWindowRect($p.MainWindowHandle, [ref]$r0); $o = [IntPtr]::Zero; $n = 0
