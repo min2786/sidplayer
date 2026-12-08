@@ -509,8 +509,7 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
         d->AddCallback(shownYuv ? setYuv : showAlpha ? setSmooth : setOpaque, nullptr); d->AddImage(ref(frameTex), p, q); d->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr); d->PopClipRect();
     }
     if (cfg.osd && cur->count()) {
-        struct Ln { string s; ImU32 c; float sz; }; vector<Ln> l; l.push_back({fmt("%d × %d · %.2f fps", shownW ? shownW : cur->w, shownH ? shownH : cur->h, cur->fps) + (zoom != 1 && shownW ? fmt("   확대 %d%%", int(zoom * 100 + .5f)) : ""), DM, 14});
-        l.push_back({comma(globalPos() + 1) + " / " + comma(total()), TX, 26}); if (loop) l.push_back({ra >= 0 ? fmt("구간 반복 %s – %s", comma(ra + 1).c_str(), comma(rb + 1).c_str()) : "전체 반복", YE, 14});
+        struct Ln { string s; ImU32 c; float sz; }; vector<Ln> l; l.push_back({comma(total()) + " / " + comma(globalPos() + 1), TX, 26}); if (zoom != 1) l.push_back({fmt("확대 %d%%", int(zoom * 100 + .5f)), DM, 14}); if (loop) l.push_back({ra >= 0 ? fmt("구간 반복 %s – %s", comma(ra + 1).c_str(), comma(rb + 1).c_str()) : "전체 반복", YE, 14});
         float w = 0, h = px(12); auto of = [](float z) { return z > 20 ? FB : FN; }; for (auto& x : l) { w = max(w, TS(of(x.sz), x.sz, x.s).x); h += px(x.sz + 6); } ImVec2 p{a.x + px(10), a.y + px(10)}; d->AddRectFilled(p, {p.x + w + px(24), p.y + h}, IM_COL32(20, 20, 20, 215), px(3)); float y = p.y + px(6); for (auto& x : l) { T(d, of(x.sz), x.sz, {p.x + px(12), y}, x.c, x.s); y += px(x.sz + 6); }
     }
     if (toastEnd) { auto t = TS(FR, 15, toastMsg); ImVec2 p{floorf(c.x - t.x / 2) - px(14), b.y - px(52)}; d->AddRectFilled(p, {p.x + t.x + px(28), p.y + px(34)}, IM_COL32(20, 20, 20, 230), px(6)); T(d, FR, 15, {p.x + px(14), p.y + (px(34) - t.y) / 2}, TX, toastMsg); }
