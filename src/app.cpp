@@ -565,7 +565,7 @@ static void drawCells(ImVec2 a, ImVec2 b) { // 동시재생 화면
             if (c.yuv) d->AddCallback(setYuvCell, &c); else d->AddCallback(showAlpha ? setSmooth : setOpaque, nullptr); d->AddImage(ref(c.tex), t, u); d->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr);
         }
         if (c.vid && c.vid->failed) Tc(d, FR, 14, p, q, ERR, "재생할 수 없는 동영상입니다");
-        if (cfg.osd) { string t = clipText(FR, 14, c.it->name, (q.x - p.x) * .6f), f = comma(c.it->count()) + " / " + comma(c.at + 1); float w = px(34) + TS(FR, 14, t).x + px(14) + TS(FB, 14, f).x + px(12); d->AddRectFilled({p.x + px(8), p.y + px(8)}, {p.x + px(8) + w, p.y + px(34)}, IM_COL32(20, 20, 20, 215), px(3)); ImVec2 n0{p.x + px(14), p.y + px(13)}, n1{n0.x + px(18), n0.y + px(16)}; d->AddRectFilled(n0, n1, BLOCK[i], px(3)); Tc(d, FB, 12, n0, n1, C(0, 0, 0), to_string(i + 1)); T(d, FR, 14, {p.x + px(40), p.y + px(13)}, DM, t); T(d, FB, 14, {p.x + px(54) + TS(FR, 14, t).x, p.y + px(13)}, TX, f); }
+        if (cfg.osd) { string t = clipText(FR, 14, c.it->name, (q.x - p.x) * .6f), f; float w = px(34) + TS(FR, 14, t).x + px(14) + TS(FB, 14, f).x + px(12); d->AddRectFilled({p.x + px(8), p.y + px(8)}, {p.x + px(8) + w, p.y + px(34)}, IM_COL32(20, 20, 20, 215), px(3)); ImVec2 n0{p.x + px(14), p.y + px(13)}, n1{n0.x + px(18), n0.y + px(16)}; d->AddRectFilled(n0, n1, BLOCK[i], px(3)); Tc(d, FB, 12, n0, n1, C(0, 0, 0), to_string(i + 1)); T(d, FR, 14, {p.x + px(40), p.y + px(13)}, DM, t); T(d, FB, 14, {p.x + px(54) + TS(FR, 14, t).x, p.y + px(13)}, TX, f); }
         bool snd = multiSel == i; if (snd && cellN > 1) { icon(d, muted ? IC_SPEAKER0 : IC_VOL, {q.x - px(20), p.y + px(21)}, 16, AC); d->AddRect({p.x + 1, p.y + 1}, {q.x - 1, q.y - 1}, AC); } d->PopClipRect();
         if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(0) && !ImGui::IsMouseDragging(0) && m.x >= p.x && m.x < q.x && m.y >= p.y && m.y < q.y && multiSel != i && ImGui::GetMouseDragDelta(0, 0).x == 0) { multiSel = i; if (playing) syncPlay(); } // 누른 화면의 소리를 들음
     }
@@ -602,8 +602,8 @@ static void drawVideo(ImVec2 a, ImVec2 b) {
         d->AddCallback(shownYuv ? setYuv : showAlpha ? setSmooth : setOpaque, nullptr); d->AddImage(ref(frameTex), p, q); d->AddCallback(ImGui::GetPlatformIO().DrawCallback_ResetRenderState, nullptr); d->PopClipRect();
     }
     if (cfg.osd && cur->count()) {
-        struct Ln { string s; ImU32 c; float sz; }; vector<Ln> l; l.push_back({comma(total()) + " / " + comma(globalPos() + 1), TX, 26}); if (zoom != 1) l.push_back({fmt("확대 %d%%", int(zoom * 100 + .5f)), DM, 14}); if (loop) l.push_back({ra >= 0 ? fmt("구간 반복 %s – %s", comma(ra + 1).c_str(), comma(rb + 1).c_str()) : "전체 반복", YE, 14});
-        float w = 0, h = px(12); auto of = [](float z) { return z > 20 ? FB : FN; }; for (auto& x : l) { w = max(w, TS(of(x.sz), x.sz, x.s).x); h += px(x.sz + 6); } ImVec2 p{a.x + px(10), a.y + px(10)}; d->AddRectFilled(p, {p.x + w + px(24), p.y + h}, IM_COL32(20, 20, 20, 215), px(3)); float y = p.y + px(6); for (auto& x : l) { T(d, of(x.sz), x.sz, {p.x + px(12), y}, x.c, x.s); y += px(x.sz + 6); }
+        struct Ln { string s; ImU32 c; float sz; }; vector<Ln> l; if (zoom != 1) l.push_back({fmt("확대 %d%%", int(zoom * 100 + .5f)), DM, 14}); if (loop) l.push_back({ra >= 0 ? fmt("구간 반복 %s – %s", comma(ra + 1).c_str(), comma(rb + 1).c_str()) : "전체 반복", YE, 14});
+        if (!l.empty()) { float w = 0, h = px(12); auto of = [](float z) { return z > 20 ? FB : FN; }; for (auto& x : l) { w = max(w, TS(of(x.sz), x.sz, x.s).x); h += px(x.sz + 6); } ImVec2 p{a.x + px(10), a.y + px(10)}; d->AddRectFilled(p, {p.x + w + px(24), p.y + h}, IM_COL32(20, 20, 20, 215), px(3)); float y = p.y + px(6); for (auto& x : l) { T(d, of(x.sz), x.sz, {p.x + px(12), y}, x.c, x.s); y += px(x.sz + 6); } }
     }
     drawToast(a, b);
 }
