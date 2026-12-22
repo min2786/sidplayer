@@ -105,6 +105,7 @@ static void go(Item* it, int kk) {
 }
 static void goPos(int p) { if (multiOn) { p = clamp(p, 0, max(0, multiN - 1)); dir = p >= multiPos ? 1 : -1; multiPos = p; wantsDirty = true; redraw = 3; if (playing) syncPlay(); return; } Item* i; int kk; p = clamp(p, 0, max(0, total() - 1)); int g = globalPos(); if (locate(p, i, kk)) { if (p != g) dir = p > g ? 1 : -1; go(i, kk); } }
 static void step(int d) { if (!media()) return; if (playing) setPlaying(false); goPos(globalPos() + d); }
+static void jumpSec(int d) { if (media()) goPos(globalPos() + d * max(1, (int)lround(curFps()))); }  // 재생 중이면 이어서 재생
 static void resetRange() { ra = rb = -1; }
 static void rebuildTl() {
     tl.clear();
@@ -912,7 +913,7 @@ static void contextMenu() {
         ImGui::Separator();
         if (ImGui::BeginMenu("재생")) {
             if (M(playing ? "일시정지" : "재생", "Space", false, has)) setPlaying(!playing); if (M("처음으로", "Home", false, has)) { setPlaying(false); goPos(0); } if (M("끝으로", "End", false, has)) { setPlaying(false); goPos(total() - 1); }
-            ImGui::Separator(); if (M("이전 프레임", "←", false, has)) step(-1); if (M("다음 프레임", "→", false, has)) step(1); if (M("10프레임 앞으로", "Shift+←", false, has)) step(-10); if (M("10프레임 뒤로", "Shift+→", false, has)) step(10);
+            ImGui::Separator(); if (M("이전 프레임", "←", false, has)) step(-1); if (M("다음 프레임", "→", false, has)) step(1); if (M("1초 뒤로 가기", "마우스 뒤로", false, has)) jumpSec(-1); if (M("1초 앞으로 가기", "마우스 앞으로", false, has)) jumpSec(1); if (M("10프레임 뒤로 가기", "Shift+←", false, has)) step(-10); if (M("10프레임 앞으로 가기", "Shift+→", false, has)) step(10);
             ImGui::Separator(); const char* md[]{"목록 순서대로", "전체 반복", "현재 항목 반복"}; for (int i = 0; i < 3; i++) if (M(md[i], nullptr, cfg.mode == i)) { cfg.mode = i; saveCfg(); } ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("구간 반복")) { if (M("여기를 시작으로", "I", false, has)) setIn(); if (M("여기를 끝으로", "O", false, has)) setOut(); if (M("전체 반복", nullptr, loop && ra < 0, has)) { if (loop && ra < 0) loop = false; else { loop = true; resetRange(); } } if (M("구간 지우기", "Backspace", false, ra >= 0)) { resetRange(); loop = false; } ImGui::EndMenu(); }
@@ -936,7 +937,8 @@ static void contextMenu() {
 void appDraw() {
     S = host.scale; auto v = ImGui::GetMainViewport(); ImGui::SetNextWindowPos(v->Pos); ImGui::SetNextWindowSize(v->Size); ImGui::SetNextWindowViewport(v->ID); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0}); ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0); ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0); ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
     ImGui::Begin("##main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse); if (cur && cur->count()) k = clamp(k, 0, cur->count() - 1);
-    ImVec2 a = v->Pos, b{a.x + v->Size.x, a.y + v->Size.y}; videoHot = false; keys(); if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { if (ImGui::GetIO().KeyCtrl) midZoom = true; else host.setFullscreen(!host.fullscreen); } ImGui::PopStyleVar(1); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {px(8), px(6)});
+    ImVec2 a = v->Pos, b{a.x + v->Size.x, a.y + v->Size.y}; videoHot = false; keys(); if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { if (ImGui::IsMouseClicked(4)) jumpSec(1); if (ImGui::IsMouseClicked(3)) jumpSec(-1); }  // 마우스 옆 버튼
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) { if (ImGui::GetIO().KeyCtrl) midZoom = true; else host.setFullscreen(!host.fullscreen); } ImGui::PopStyleVar(1); ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {px(8), px(6)});
     if (host.fullscreen) {
         auto m = ImGui::GetIO().MousePos; static double seen = 0; bool bar = m.y > b.y - px(96) && m.y < b.y + 2; if (bar) seen = nowSec(); bar = bar || nowSec() - seen < 0.6; float bh = bar ? px(68) : 0, sh = cfg.strip == 2 && cur ? px(64) : 0; drawVideo(a, {b.x, b.y - bh - sh}); if (sh) drawStrip({a.x, b.y - bh - sh}, {b.x, b.y - bh}); if (bar) { ImVec2 s{a.x, b.y - bh}; ImGui::GetWindowDrawList()->AddRectFilled(s, b, PN); drawSeek(s, {b.x, s.y + px(16)}); drawControls({a.x, s.y + px(16)}, b); redraw = max(redraw, nowSec() - seen < 0.7 ? 1 : 0); }
     } else {
